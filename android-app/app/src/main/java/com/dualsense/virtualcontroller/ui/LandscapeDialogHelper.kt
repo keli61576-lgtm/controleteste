@@ -80,7 +80,7 @@ object LandscapeDialogHelper {
 
         // Scrollable body occupying remaining height
         val scroll = ScrollView(context).apply {
-            isFadeScrollbars = false
+            isScrollbarFadingEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
