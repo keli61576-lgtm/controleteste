@@ -1,4 +1,7 @@
 using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Nefarius.ViGEm.Client;
 using Nefarius.ViGEm.Client.Exceptions;
 using Nefarius.ViGEm.Client.Targets;
@@ -19,6 +22,12 @@ public sealed class VirtualGamepadService : IDisposable
     private ViGEmClient? _client;
     private IDualShock4Controller? _ds4;
     private IXbox360Controller? _xbox;
+    private CancellationTokenSource? _ds4FeedbackCts;
+    private byte _ds4Large;
+    private byte _ds4Small;
+    private byte _ds4R;
+    private byte _ds4G = 120;
+    private byte _ds4B = 255;
     private VirtualControllerType _activeType = VirtualControllerType.DualShock4;
 
     public bool IsDriverAvailable { get; private set; }
@@ -42,9 +51,13 @@ public sealed class VirtualGamepadService : IDisposable
                 {
                     var ds4 = _client.CreateDualShock4Controller();
                     ds4.AutoSubmitReport = false;
-                    ds4.FeedbackReceived += OnDs4Feedback;
                     ds4.Connect();
                     _ds4 = ds4;
+
+                    _ds4FeedbackCts = new CancellationTokenSource();
+                    var token = _ds4FeedbackCts.Token;
+                    _ = Task.Run(() => PollDs4Feedback(ds4, token), token);
+
                     StatusMessage = "ViGEmBus OK • Controle Virtual DualShock 4 ativo (Steam PS)";
                 }
                 else
@@ -61,7 +74,7 @@ public sealed class VirtualGamepadService : IDisposable
                 ApplyPacketLocked(ControllerPacket.Neutral);
                 return true;
             }
-            catch (ViGEmBusNotFoundException)
+            catch (VigemBusNotFoundException)
             {
                 IsDriverAvailable = false;
                 StatusMessage = "Driver ViGEmBus não encontrado! Instale o ViGEmBus v1.22.0 do GitHub.";
@@ -179,15 +192,47 @@ public sealed class VirtualGamepadService : IDisposable
         return (short)Math.Clamp(scaled, short.MinValue, short.MaxValue);
     }
 
-    private void OnDs4Feedback(object sender, DualShock4FeedbackReceivedEventArgs e)
+    private void PollDs4Feedback(IDualShock4Controller ds4, CancellationToken token)
     {
-        FeedbackReceived?.Invoke(
-            e.LargeMotor,
-            e.SmallMotor,
-            e.LightbarColor.Red,
-            e.LightbarColor.Green,
-            e.LightbarColor.Blue
-        );
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                byte[] reportBuffer = ds4.AwaitRawOutputReport(250, out bool timedOut).ToArray();
+                if (timedOut || reportBuffer.Length < 9) continue;
+
+                byte featureFlags = reportBuffer[1];
+                bool hasRumble = (featureFlags & 0x01) != 0;
+                bool hasLightbar = (featureFlags & 0x02) != 0;
+
+                if (hasRumble)
+                {
+                    _ds4Small = reportBuffer[4];
+                    _ds4Large = reportBuffer[5];
+                }
+
+                if (hasLightbar)
+                {
+                    _ds4R = reportBuffer[6];
+                    _ds4G = reportBuffer[7];
+                    _ds4B = reportBuffer[8];
+                }
+
+                if (hasRumble || hasLightbar)
+                {
+                    FeedbackReceived?.Invoke(_ds4Large, _ds4Small, _ds4R, _ds4G, _ds4B);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                if (token.IsCancellationRequested) break;
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private void OnXboxFeedback(object sender, Xbox360FeedbackReceivedEventArgs e)
@@ -197,11 +242,23 @@ public sealed class VirtualGamepadService : IDisposable
 
     private void DisconnectControllers()
     {
+        if (_ds4FeedbackCts != null)
+        {
+            try
+            {
+                _ds4FeedbackCts.Cancel();
+                _ds4FeedbackCts.Dispose();
+            }
+            catch
+            {
+            }
+            _ds4FeedbackCts = null;
+        }
+
         if (_ds4 != null)
         {
             try
             {
-                _ds4.FeedbackReceived -= OnDs4Feedback;
                 _ds4.Disconnect();
             }
             catch
