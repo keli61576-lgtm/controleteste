@@ -243,23 +243,24 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     private fun computeLayout(w: Float, h: Float) {
         val padX = w * 0.018f
-        val topMargin = h * 0.025f
+        val topMargin = h * 0.018f
         val bottomMargin = h * 0.025f
 
         // Top shoulder & trigger zones (L2, L1 on left; R2, R1 on right)
-        val triggerHeight = h * 0.135f
-        val bumperHeight = h * 0.095f
+        val triggerHeight = h * 0.112f
+        val bumperHeight = h * 0.088f
+        val shoulderGap = h * 0.010f
         val shoulderWidth = w * 0.175f
         val shoulderInsetX = w * 0.055f
 
         l2Rect.set(shoulderInsetX, topMargin, shoulderInsetX + shoulderWidth, topMargin + triggerHeight)
-        l1Rect.set(shoulderInsetX + w * 0.012f, l2Rect.bottom + h * 0.012f, shoulderInsetX + shoulderWidth + w * 0.015f, l2Rect.bottom + h * 0.012f + bumperHeight)
+        l1Rect.set(shoulderInsetX + w * 0.012f, l2Rect.bottom + shoulderGap, shoulderInsetX + shoulderWidth + w * 0.015f, l2Rect.bottom + shoulderGap + bumperHeight)
 
         r2Rect.set(w - shoulderInsetX - shoulderWidth, topMargin, w - shoulderInsetX, topMargin + triggerHeight)
-        r1Rect.set(w - shoulderInsetX - shoulderWidth - w * 0.015f, r2Rect.bottom + h * 0.012f, w - shoulderInsetX - w * 0.012f, r2Rect.bottom + h * 0.012f + bumperHeight)
+        r1Rect.set(w - shoulderInsetX - shoulderWidth - w * 0.015f, r2Rect.bottom + shoulderGap, w - shoulderInsetX - w * 0.012f, r2Rect.bottom + shoulderGap + bumperHeight)
 
-        // Main DualSense controller silhouette filling landscape screen cleanly
-        val bodyTop = l1Rect.top + h * 0.035f
+        // Main DualSense controller silhouette below L1/R1 so bumpers stay 100% visible
+        val bodyTop = l1Rect.bottom + h * 0.010f
         val bodyBottom = h - bottomMargin
         shellBounds.set(padX, bodyTop, w - padX, bodyBottom)
 
@@ -370,11 +371,11 @@ class DualSenseControllerView @JvmOverloads constructor(
         faceBtnRadius = min(w, h) * 0.074f
 
         // Dual Concave Analog Sticks (Symmetric on lower dark bridge)
-        stickWellRadius = min(w, h) * 0.145f
+        stickWellRadius = min(w, h) * 0.135f
         stickKnobRadius = stickWellRadius * 0.64f
         stickMaxTravel = stickWellRadius * 0.64f
         val stickOffsetX = bodyW * 0.132f
-        val stickY = bridgeTop + (bridgeBottom - bridgeTop) * 0.52f
+        val stickY = bridgeTop + (bridgeBottom - bridgeTop) * 0.45f
         leftStickCx = cx - stickOffsetX
         leftStickCy = stickY
         rightStickCx = cx + stickOffsetX
@@ -382,9 +383,11 @@ class DualSenseControllerView @JvmOverloads constructor(
 
         // Dedicated subtle L3 / R3 pills right beneath each analog well
         val l3W = w * 0.064f
-        val l3H = h * 0.064f
-        l3Rect.set(leftStickCx - l3W * 0.5f, leftStickCy + stickWellRadius + h * 0.015f, leftStickCx + l3W * 0.5f, leftStickCy + stickWellRadius + h * 0.015f + l3H)
-        r3Rect.set(rightStickCx - l3W * 0.5f, rightStickCy + stickWellRadius + h * 0.015f, rightStickCx + l3W * 0.5f, rightStickCy + stickWellRadius + h * 0.015f + l3H)
+        val l3H = h * 0.058f
+        val maxL3Bottom = h - h * 0.018f
+        val l3Top = min(leftStickCy + stickWellRadius + h * 0.012f, maxL3Bottom - l3H)
+        l3Rect.set(leftStickCx - l3W * 0.5f, l3Top, leftStickCx + l3W * 0.5f, l3Top + l3H)
+        r3Rect.set(rightStickCx - l3W * 0.5f, l3Top, rightStickCx + l3W * 0.5f, l3Top + l3H)
 
         // Center PS Home Button & Mic Mute Bar
         psCx = cx

@@ -83,14 +83,16 @@ public sealed class MainForm : Form
         {
             Text = "Inicializando driver...",
             Location = new Point(14, 24),
-            Size = new Size(510, 24),
+            Size = new Size(504, 24),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
         };
         _btStatusLabel = new Label
         {
             Text = "Bluetooth aguardando...",
             Location = new Point(14, 52),
-            Size = new Size(510, 22),
+            Size = new Size(504, 22),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             ForeColor = Color.FromArgb(190, 204, 226)
         };
         _rateLabel = new Label
