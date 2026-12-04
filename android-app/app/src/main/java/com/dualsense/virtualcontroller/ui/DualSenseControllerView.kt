@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -17,8 +18,11 @@ import android.view.MotionEvent
 import android.view.View
 import com.dualsense.virtualcontroller.bluetooth.ConnectionState
 import com.dualsense.virtualcontroller.haptics.HapticEngine
+import com.dualsense.virtualcontroller.model.ControlGroupId
 import com.dualsense.virtualcontroller.model.ControllerSettings
 import com.dualsense.virtualcontroller.model.ControllerState
+import com.dualsense.virtualcontroller.model.GroupTransform
+import com.dualsense.virtualcontroller.model.LayoutConfig
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -27,14 +31,14 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Fullscreen landscape PS5 DualSense White & Black virtual controller view.
- * Styled directly from the DualSense design: pearl-white sculpted wings,
- * charcoal-black center bridge, frosted crystal D-pad and face buttons,
- * glowing side lightbars, contoured L1/R1 & L2/R2 triggers, and silky-smooth
- * dual concave analog sticks with true 10-finger multi-touch tracking.
+ * Fullscreen landscape PS5 DualSense virtual controller view.
+ * - Faceplate fills 100% of the screen edge-to-edge using the selected DualSenseTheme.
+ * - Supports interactive drag & resize Layout Editor for every control group.
+ * - Supports 10-finger multi-touch, smooth analog curves, and PS5-style tactile haptics.
  */
 class DualSenseControllerView @JvmOverloads constructor(
     context: Context,
@@ -46,13 +50,36 @@ class DualSenseControllerView @JvmOverloads constructor(
         fun onControllerStateChanged(state: ControllerState)
         fun onBluetoothButtonClicked()
         fun onSettingsButtonClicked()
+        fun onEditLayoutClicked()
+        fun onLayoutSaved(config: LayoutConfig)
+        fun onRemapRequested()
     }
 
     var listener: Listener? = null
     var hapticEngine: HapticEngine? = null
+
     var settings: ControllerSettings = ControllerSettings()
         set(value) {
             field = value
+            rebuildThemeShaders()
+            invalidate()
+        }
+
+    var layoutConfig: LayoutConfig = LayoutConfig()
+        set(value) {
+            field = value
+            recomputeGeometry()
+            invalidate()
+        }
+
+    var isEditMode: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                resetAllInputs()
+            } else {
+                dragPointerId = MotionEvent.INVALID_POINTER_ID
+            }
             invalidate()
         }
 
@@ -66,8 +93,11 @@ class DualSenseControllerView @JvmOverloads constructor(
     private var lightbarB = 255
     private var hasCustomLightbar = false
 
-    // Geometry rects & positions
-    private val shellBounds = RectF()
+    // View dimensions
+    private var viewW = 0f
+    private var viewH = 0f
+
+    // Geometry rects & centers (after applying LayoutConfig transforms)
     private val l2Rect = RectF()
     private val l1Rect = RectF()
     private val r2Rect = RectF()
@@ -78,9 +108,13 @@ class DualSenseControllerView @JvmOverloads constructor(
     private val micMuteRect = RectF()
     private val l3Rect = RectF()
     private val r3Rect = RectF()
+    private val editIconRect = RectF()
     private val btIconRect = RectF()
     private val settingsIconRect = RectF()
     private val statusPillRect = RectF()
+
+    private var bridgeTopY = 0f
+    private var bridgeBottomY = 0f
 
     private var dpadCx = 0f
     private var dpadCy = 0f
@@ -102,6 +136,20 @@ class DualSenseControllerView @JvmOverloads constructor(
     private var stickWellRadius = 0f
     private var stickKnobRadius = 0f
     private var stickMaxTravel = 0f
+
+    // Edit Mode state & floating toolbar rects
+    private var selectedGroup: ControlGroupId = ControlGroupId.FACE
+    private var dragPointerId = MotionEvent.INVALID_POINTER_ID
+    private var dragLastX = 0f
+    private var dragLastY = 0f
+    private var pressedToolbarBtn: Int = -1
+
+    private val editToolbarRect = RectF()
+    private val tbMinusRect = RectF()
+    private val tbPlusRect = RectF()
+    private val tbRemapRect = RectF()
+    private val tbResetRect = RectF()
+    private val tbSaveRect = RectF()
 
     // Smooth animated knob offsets (-1..1 normalized)
     private var leftStickVisualX = 0f
@@ -142,26 +190,26 @@ class DualSenseControllerView @JvmOverloads constructor(
     private enum class Zone {
         LEFT_STICK, RIGHT_STICK, DPAD, FACE_CLUSTER,
         L1, R1, L2, R2, CREATE, OPTIONS, PS, TOUCHPAD, MIC_MUTE, L3, R3,
-        UI_BT, UI_SETTINGS
+        UI_EDIT, UI_BT, UI_SETTINGS
     }
 
     private data class PointerAssignment(
         val zone: Zone,
-        var subState: Int = 0 // e.g., face button index or dpad dir
+        var subState: Int = 0
     )
 
     private val pointerMap = HashMap<Int, PointerAssignment>()
 
     // Reusable paths & paints
-    private val whiteShellPath = Path()
+    private val shoulderContourPath = Path()
     private val blackBridgePath = Path()
     private val touchpadPath = Path()
     private val leftLightbarPath = Path()
     private val rightLightbarPath = Path()
     private val tmpPath = Path()
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val whiteShellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val faceplatePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val contourShadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shellRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
@@ -192,6 +240,10 @@ class DualSenseControllerView @JvmOverloads constructor(
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val editDashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+    }
 
     private var animationRunning = false
     private val animationFrameRunnable = Runnable {
@@ -238,225 +290,342 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        computeLayout(w.toFloat(), h.toFloat())
+        viewW = w.toFloat()
+        viewH = h.toFloat()
+        recomputeGeometry()
     }
 
-    private fun computeLayout(w: Float, h: Float) {
-        val padX = w * 0.018f
-        val topMargin = h * 0.018f
-        val bottomMargin = h * 0.025f
+    private fun applyRectTransform(
+        baseCx: Float,
+        baseCy: Float,
+        baseW: Float,
+        baseH: Float,
+        id: ControlGroupId,
+        out: RectF
+    ) {
+        val t = layoutConfig.get(id)
+        val halfW = (baseW * t.scale) * 0.5f
+        val halfH = (baseH * t.scale) * 0.5f
+        val minPad = 6f
+        val cx = (baseCx + t.dx * viewW).coerceIn(halfW + minPad, max(halfW + minPad, viewW - halfW - minPad))
+        val cy = (baseCy + t.dy * viewH).coerceIn(halfH + minPad, max(halfH + minPad, viewH - halfH - minPad))
+        out.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+    }
 
-        // Top shoulder & trigger zones (L2, L1 on left; R2, R1 on right)
-        val triggerHeight = h * 0.112f
-        val bumperHeight = h * 0.088f
-        val shoulderGap = h * 0.010f
-        val shoulderWidth = w * 0.175f
-        val shoulderInsetX = w * 0.055f
+    private fun applyCircleTransform(
+        baseCx: Float,
+        baseCy: Float,
+        baseR: Float,
+        id: ControlGroupId
+    ): Triple<Float, Float, Float> {
+        val t = layoutConfig.get(id)
+        val r = baseR * t.scale
+        val minPad = 8f
+        val cx = (baseCx + t.dx * viewW).coerceIn(r + minPad, max(r + minPad, viewW - r - minPad))
+        val cy = (baseCy + t.dy * viewH).coerceIn(r + minPad, max(r + minPad, viewH - r - minPad))
+        return Triple(cx, cy, r)
+    }
 
-        l2Rect.set(shoulderInsetX, topMargin, shoulderInsetX + shoulderWidth, topMargin + triggerHeight)
-        l1Rect.set(shoulderInsetX + w * 0.012f, l2Rect.bottom + shoulderGap, shoulderInsetX + shoulderWidth + w * 0.015f, l2Rect.bottom + shoulderGap + bumperHeight)
-
-        r2Rect.set(w - shoulderInsetX - shoulderWidth, topMargin, w - shoulderInsetX, topMargin + triggerHeight)
-        r1Rect.set(w - shoulderInsetX - shoulderWidth - w * 0.015f, r2Rect.bottom + shoulderGap, w - shoulderInsetX - w * 0.012f, r2Rect.bottom + shoulderGap + bumperHeight)
-
-        // Main DualSense controller silhouette below L1/R1 so bumpers stay 100% visible
-        val bodyTop = l1Rect.bottom + h * 0.010f
-        val bodyBottom = h - bottomMargin
-        shellBounds.set(padX, bodyTop, w - padX, bodyBottom)
+    private fun recomputeGeometry() {
+        val w = viewW
+        val h = viewH
+        if (w <= 0f || h <= 0f) return
 
         val cx = w * 0.5f
-        val bodyW = shellBounds.width()
-        val bodyH = shellBounds.height()
 
-        // Pearl white outer shell path (iconic DualSense curved top shoulders + sweeping grips)
-        whiteShellPath.reset()
-        whiteShellPath.moveTo(shellBounds.left + bodyW * 0.14f, shellBounds.top)
-        whiteShellPath.lineTo(shellBounds.right - bodyW * 0.14f, shellBounds.top)
-        whiteShellPath.cubicTo(
-            shellBounds.right - bodyW * 0.02f, shellBounds.top,
-            shellBounds.right, shellBounds.top + bodyH * 0.16f,
-            shellBounds.right, shellBounds.top + bodyH * 0.38f
+        // Subtle sculpted top shoulder band shading across the full-screen faceplate
+        val shoulderBandBottom = h * 0.23f
+        shoulderContourPath.reset()
+        shoulderContourPath.moveTo(0f, shoulderBandBottom)
+        shoulderContourPath.cubicTo(
+            w * 0.14f, shoulderBandBottom * 0.84f,
+            w * 0.25f, shoulderBandBottom * 0.84f,
+            w * 0.34f, shoulderBandBottom * 0.92f
         )
-        whiteShellPath.cubicTo(
-            shellBounds.right, shellBounds.bottom - bodyH * 0.12f,
-            shellBounds.right - bodyW * 0.06f, shellBounds.bottom,
-            shellBounds.right - bodyW * 0.16f, shellBounds.bottom
+        shoulderContourPath.lineTo(w * 0.66f, shoulderBandBottom * 0.92f)
+        shoulderContourPath.cubicTo(
+            w * 0.75f, shoulderBandBottom * 0.84f,
+            w * 0.86f, shoulderBandBottom * 0.84f,
+            w, shoulderBandBottom
         )
-        whiteShellPath.cubicTo(
-            shellBounds.right - bodyW * 0.25f, shellBounds.bottom,
-            cx + bodyW * 0.20f, shellBounds.bottom - bodyH * 0.14f,
-            cx + bodyW * 0.16f, shellBounds.bottom - bodyH * 0.14f
+        shoulderContourPath.lineTo(w, 0f)
+        shoulderContourPath.lineTo(0f, 0f)
+        shoulderContourPath.close()
+
+        // Shoulder triggers & bumpers (L2, L1 on left; R2, R1 on right)
+        val topMargin = h * 0.022f
+        val triggerH = h * 0.105f
+        val bumperH = h * 0.085f
+        val shoulderGap = h * 0.010f
+        val shoulderW = w * 0.175f
+        val shoulderInsetX = w * 0.045f
+
+        applyRectTransform(
+            shoulderInsetX + shoulderW * 0.5f,
+            topMargin + triggerH * 0.5f,
+            shoulderW, triggerH,
+            ControlGroupId.L2, l2Rect
         )
-        whiteShellPath.lineTo(cx - bodyW * 0.16f, shellBounds.bottom - bodyH * 0.14f)
-        whiteShellPath.cubicTo(
-            cx - bodyW * 0.20f, shellBounds.bottom - bodyH * 0.14f,
-            shellBounds.left + bodyW * 0.25f, shellBounds.bottom,
-            shellBounds.left + bodyW * 0.16f, shellBounds.bottom
+        applyRectTransform(
+            shoulderInsetX + shoulderW * 0.52f,
+            topMargin + triggerH + shoulderGap + bumperH * 0.5f,
+            shoulderW, bumperH,
+            ControlGroupId.L1, l1Rect
         )
-        whiteShellPath.cubicTo(
-            shellBounds.left + bodyW * 0.06f, shellBounds.bottom,
-            shellBounds.left, shellBounds.bottom - bodyH * 0.12f,
-            shellBounds.left, shellBounds.top + bodyH * 0.38f
+        applyRectTransform(
+            w - shoulderInsetX - shoulderW * 0.5f,
+            topMargin + triggerH * 0.5f,
+            shoulderW, triggerH,
+            ControlGroupId.R2, r2Rect
         )
-        whiteShellPath.cubicTo(
-            shellBounds.left, shellBounds.top + bodyH * 0.16f,
-            shellBounds.left + bodyW * 0.02f, shellBounds.top,
-            shellBounds.left + bodyW * 0.14f, shellBounds.top
+        applyRectTransform(
+            w - shoulderInsetX - shoulderW * 0.52f,
+            topMargin + triggerH + shoulderGap + bumperH * 0.5f,
+            shoulderW, bumperH,
+            ControlGroupId.R1, r1Rect
         )
-        whiteShellPath.close()
 
         // Touchpad in upper center
-        val tpTopW = bodyW * 0.33f
-        val tpBottomW = bodyW * 0.285f
-        val tpTop = shellBounds.top
-        val tpBottom = shellBounds.top + bodyH * 0.39f
-        touchpadRect.set(cx - tpTopW * 0.5f, tpTop, cx + tpTopW * 0.5f, tpBottom)
+        val tpBaseW = w * 0.33f
+        val tpBaseH = h * 0.32f
+        val tpBaseCy = h * 0.025f + tpBaseH * 0.5f
+        applyRectTransform(cx, tpBaseCy, tpBaseW, tpBaseH, ControlGroupId.TOUCHPAD, touchpadRect)
+
+        val tpTopW = touchpadRect.width()
+        val tpBottomW = tpTopW * 0.88f
+        val tpInset = (tpTopW - tpBottomW) * 0.5f
+        val tpCorner = touchpadRect.height() * 0.09f
 
         touchpadPath.reset()
-        touchpadPath.moveTo(cx - tpTopW * 0.5f, tpTop)
-        touchpadPath.lineTo(cx + tpTopW * 0.5f, tpTop)
-        touchpadPath.lineTo(cx + tpBottomW * 0.5f, tpBottom - h * 0.02f)
-        touchpadPath.quadTo(cx + tpBottomW * 0.5f, tpBottom, cx + tpBottomW * 0.5f - h * 0.025f, tpBottom)
-        touchpadPath.lineTo(cx - tpBottomW * 0.5f + h * 0.025f, tpBottom)
-        touchpadPath.quadTo(cx - tpBottomW * 0.5f, tpBottom, cx - tpBottomW * 0.5f, tpBottom - h * 0.02f)
+        touchpadPath.moveTo(touchpadRect.left, touchpadRect.top)
+        touchpadPath.lineTo(touchpadRect.right, touchpadRect.top)
+        touchpadPath.lineTo(touchpadRect.right - tpInset, touchpadRect.bottom - tpCorner)
+        touchpadPath.quadTo(
+            touchpadRect.right - tpInset, touchpadRect.bottom,
+            touchpadRect.right - tpInset - tpCorner, touchpadRect.bottom
+        )
+        touchpadPath.lineTo(touchpadRect.left + tpInset + tpCorner, touchpadRect.bottom)
+        touchpadPath.quadTo(
+            touchpadRect.left + tpInset, touchpadRect.bottom,
+            touchpadRect.left + tpInset, touchpadRect.bottom - tpCorner
+        )
         touchpadPath.close()
 
-        // Glowing PS5 lightbars flanking the touchpad
+        // Glowing PS5 lightbars flanking touchpad
         leftLightbarPath.reset()
-        leftLightbarPath.moveTo(cx - tpTopW * 0.5f - w * 0.005f, tpTop + h * 0.015f)
-        leftLightbarPath.lineTo(cx - tpBottomW * 0.5f - w * 0.005f, tpBottom - h * 0.015f)
+        leftLightbarPath.moveTo(touchpadRect.left - w * 0.004f, touchpadRect.top + h * 0.014f)
+        leftLightbarPath.lineTo(touchpadRect.left + tpInset - w * 0.004f, touchpadRect.bottom - h * 0.014f)
 
         rightLightbarPath.reset()
-        rightLightbarPath.moveTo(cx + tpTopW * 0.5f + w * 0.005f, tpTop + h * 0.015f)
-        rightLightbarPath.lineTo(cx + tpBottomW * 0.5f + w * 0.005f, tpBottom - h * 0.015f)
+        rightLightbarPath.moveTo(touchpadRect.right + w * 0.004f, touchpadRect.top + h * 0.014f)
+        rightLightbarPath.lineTo(touchpadRect.right - tpInset + w * 0.004f, touchpadRect.bottom - h * 0.014f)
 
-        // Charcoal-black center lower bridge cradling both analog sticks
-        val bridgeTop = tpBottom - h * 0.01f
-        val bridgeBottom = shellBounds.bottom - bodyH * 0.14f
-        val bridgeHalfTop = tpBottomW * 0.5f + bodyW * 0.095f
-        val bridgeHalfBottom = tpBottomW * 0.5f + bodyW * 0.05f
+        // Top status bar & 3 action icons inside Touchpad
+        val tpScale = layoutConfig.get(ControlGroupId.TOUCHPAD).scale
+        val topBarH = (h * 0.088f) * tpScale
+        val iconSize = (h * 0.074f) * tpScale
+        val barPad = (w * 0.014f) * tpScale
+        statusPillRect.set(
+            touchpadRect.left + barPad,
+            touchpadRect.top + (h * 0.012f) * tpScale,
+            touchpadRect.right - barPad,
+            touchpadRect.top + (h * 0.012f) * tpScale + topBarH
+        )
+        settingsIconRect.set(
+            statusPillRect.right - iconSize - barPad * 0.4f,
+            statusPillRect.centerY() - iconSize * 0.5f,
+            statusPillRect.right - barPad * 0.4f,
+            statusPillRect.centerY() + iconSize * 0.5f
+        )
+        btIconRect.set(
+            settingsIconRect.left - iconSize - barPad * 0.45f,
+            settingsIconRect.top,
+            settingsIconRect.left - barPad * 0.45f,
+            settingsIconRect.bottom
+        )
+        editIconRect.set(
+            btIconRect.left - iconSize - barPad * 0.45f,
+            settingsIconRect.top,
+            btIconRect.left - barPad * 0.45f,
+            settingsIconRect.bottom
+        )
+
+        // Charcoal/theme lower center bridge cradling both analog sticks
+        bridgeTopY = h * 0.34f
+        bridgeBottomY = h * 0.90f
+        val bridgeHalfTop = w * 0.225f
+        val bridgeHalfBottom = w * 0.190f
 
         blackBridgePath.reset()
-        blackBridgePath.moveTo(cx - tpBottomW * 0.5f - w * 0.008f, tpBottom - h * 0.015f)
-        blackBridgePath.lineTo(cx + tpBottomW * 0.5f + w * 0.008f, tpBottom - h * 0.015f)
+        blackBridgePath.moveTo(cx - w * 0.155f, bridgeTopY)
+        blackBridgePath.lineTo(cx + w * 0.155f, bridgeTopY)
         blackBridgePath.cubicTo(
-            cx + bridgeHalfTop, bridgeTop + bodyH * 0.05f,
-            cx + bridgeHalfTop * 1.06f, bridgeBottom - bodyH * 0.06f,
-            cx + bridgeHalfBottom, bridgeBottom
+            cx + bridgeHalfTop, bridgeTopY + h * 0.04f,
+            cx + bridgeHalfTop * 1.07f, bridgeBottomY - h * 0.05f,
+            cx + bridgeHalfBottom, bridgeBottomY
         )
-        blackBridgePath.lineTo(cx - bridgeHalfBottom, bridgeBottom)
+        blackBridgePath.lineTo(cx - bridgeHalfBottom, bridgeBottomY)
         blackBridgePath.cubicTo(
-            cx - bridgeHalfTop * 1.06f, bridgeBottom - bodyH * 0.06f,
-            cx - bridgeHalfTop, bridgeTop + bodyH * 0.05f,
-            cx - tpBottomW * 0.5f - w * 0.008f, tpBottom - h * 0.015f
+            cx - bridgeHalfTop * 1.07f, bridgeBottomY - h * 0.05f,
+            cx - bridgeHalfTop, bridgeTopY + h * 0.04f,
+            cx - w * 0.155f, bridgeTopY
         )
         blackBridgePath.close()
 
-        // Create (Share) & Options buttons flanking touchpad
+        // Create & Options buttons
         val pillW = w * 0.030f
         val pillH = h * 0.072f
-        val pillY = tpTop + h * 0.055f
-        createRect.set(touchpadRect.left - w * 0.058f - pillW, pillY, touchpadRect.left - w * 0.058f, pillY + pillH)
-        optionsRect.set(touchpadRect.right + w * 0.058f, pillY, touchpadRect.right + w * 0.058f + pillW, pillY + pillH)
+        val pillCy = h * 0.145f
+        applyRectTransform(w * 0.285f, pillCy, pillW, pillH, ControlGroupId.CREATE, createRect)
+        applyRectTransform(w * 0.715f, pillCy, pillW, pillH, ControlGroupId.OPTIONS, optionsRect)
 
-        // Frosted Crystal D-Pad (Left white wing)
-        dpadCx = shellBounds.left + bodyW * 0.135f
-        dpadCy = shellBounds.top + bodyH * 0.43f
-        dpadRadius = min(w, h) * 0.175f
+        // Frosted Crystal D-Pad (Left wing)
+        val (dx, dy, dr) = applyCircleTransform(w * 0.145f, h * 0.565f, min(w, h) * 0.185f, ControlGroupId.DPAD)
+        dpadCx = dx
+        dpadCy = dy
+        dpadRadius = dr
 
-        // Frosted Crystal Face Buttons (Right white wing)
-        faceCx = shellBounds.right - bodyW * 0.135f
-        faceCy = dpadCy
-        faceOrbit = min(w, h) * 0.132f
-        faceBtnRadius = min(w, h) * 0.074f
+        // Frosted Crystal Face Buttons (Right wing)
+        val faceScale = layoutConfig.get(ControlGroupId.FACE).scale
+        val (fx, fy, _) = applyCircleTransform(w * 0.855f, h * 0.565f, min(w, h) * 0.21f, ControlGroupId.FACE)
+        faceCx = fx
+        faceCy = fy
+        faceOrbit = min(w, h) * 0.140f * faceScale
+        faceBtnRadius = min(w, h) * 0.078f * faceScale
 
-        // Dual Concave Analog Sticks (Symmetric on lower dark bridge)
-        stickWellRadius = min(w, h) * 0.135f
-        stickKnobRadius = stickWellRadius * 0.64f
-        stickMaxTravel = stickWellRadius * 0.64f
-        val stickOffsetX = bodyW * 0.132f
-        val stickY = bridgeTop + (bridgeBottom - bridgeTop) * 0.45f
-        leftStickCx = cx - stickOffsetX
-        leftStickCy = stickY
-        rightStickCx = cx + stickOffsetX
-        rightStickCy = stickY
+        // Dual Concave Analog Sticks
+        val stickBaseR = min(w, h) * 0.145f
+        val stickBaseY = h * 0.61f
+        val (lsx, lsy, lsr) = applyCircleTransform(cx - w * 0.125f, stickBaseY, stickBaseR, ControlGroupId.LEFT_STICK)
+        leftStickCx = lsx
+        leftStickCy = lsy
+        stickWellRadius = lsr
+        stickKnobRadius = lsr * 0.64f
+        stickMaxTravel = lsr * 0.64f
 
-        // Dedicated subtle L3 / R3 pills right beneath each analog well
-        val l3W = w * 0.064f
-        val l3H = h * 0.058f
-        val maxL3Bottom = h - h * 0.018f
-        val l3Top = min(leftStickCy + stickWellRadius + h * 0.012f, maxL3Bottom - l3H)
-        l3Rect.set(leftStickCx - l3W * 0.5f, l3Top, leftStickCx + l3W * 0.5f, l3Top + l3H)
-        r3Rect.set(rightStickCx - l3W * 0.5f, l3Top, rightStickCx + l3W * 0.5f, l3Top + l3H)
+        val (rsx, rsy, rsr) = applyCircleTransform(cx + w * 0.125f, stickBaseY, stickBaseR, ControlGroupId.RIGHT_STICK)
+        rightStickCx = rsx
+        rightStickCy = rsy
+        // Right stick shares visual knob radius relative to its own scale
+        if (rsr > 0f && lsr <= 0f) stickWellRadius = rsr
 
-        // Center PS Home Button & Mic Mute Bar
-        psCx = cx
-        psCy = stickY + h * 0.01f
-        psRadius = min(w, h) * 0.052f
+        // Dedicated L3 / R3 pills beneath sticks
+        val l3W = w * 0.068f
+        val l3H = h * 0.060f
+        applyRectTransform(cx - w * 0.125f, h * 0.825f, l3W, l3H, ControlGroupId.L3, l3Rect)
+        applyRectTransform(cx + w * 0.125f, h * 0.825f, l3W, l3H, ControlGroupId.R3, r3Rect)
 
-        val micW = w * 0.044f
-        val micH = h * 0.022f
-        micMuteRect.set(cx - micW * 0.5f, psCy + psRadius + h * 0.04f, cx + micW * 0.5f, psCy + psRadius + h * 0.04f + micH)
+        // PS Home Button & Mic Mute Bar
+        val (px, py, pr) = applyCircleTransform(cx, h * 0.615f, min(w, h) * 0.056f, ControlGroupId.PS)
+        psCx = px
+        psCy = py
+        psRadius = pr
 
-        // Subtle status bar & Bluetooth / Settings icon targets inside top of Touchpad
-        val topBarH = h * 0.088f
-        val iconSize = h * 0.078f
-        statusPillRect.set(touchpadRect.left + w * 0.018f, touchpadRect.top + h * 0.014f, touchpadRect.right - w * 0.018f, touchpadRect.top + h * 0.014f + topBarH)
-        settingsIconRect.set(statusPillRect.right - iconSize - w * 0.008f, statusPillRect.centerY() - iconSize * 0.5f, statusPillRect.right - w * 0.008f, statusPillRect.centerY() + iconSize * 0.5f)
-        btIconRect.set(settingsIconRect.left - iconSize - w * 0.012f, settingsIconRect.top, settingsIconRect.left - w * 0.012f, settingsIconRect.bottom)
+        applyRectTransform(cx, h * 0.74f, w * 0.048f, h * 0.025f, ControlGroupId.MIC, micMuteRect)
 
-        // Pre-bake static gradients
-        bgPaint.shader = LinearGradient(
+        // Compute floating edit toolbar geometry (default at bottom center; flips to top if selected group overlaps)
+        computeEditToolbarRect()
+
+        rebuildThemeShaders()
+    }
+
+    private fun computeEditToolbarRect() {
+        val w = viewW
+        val h = viewH
+        if (w <= 0f || h <= 0f) return
+
+        val tbW = min(w * 0.78f, 920f)
+        val tbH = h * 0.115f
+        val selRect = getGroupBounds(selectedGroup)
+        val placeAtTop = selRect.bottom > h * 0.78f
+        val topY = if (placeAtTop) h * 0.025f else h - tbH - h * 0.025f
+
+        editToolbarRect.set((w - tbW) * 0.5f, topY, (w + tbW) * 0.5f, topY + tbH)
+
+        val pad = tbH * 0.14f
+        val btnH = tbH - pad * 2f
+        val smallBtnW = btnH * 1.15f
+        val actionBtnW = tbW * 0.145f
+
+        tbMinusRect.set(editToolbarRect.left + pad, topY + pad, editToolbarRect.left + pad + smallBtnW, topY + pad + btnH)
+        tbPlusRect.set(tbMinusRect.right + pad * 0.7f, topY + pad, tbMinusRect.right + pad * 0.7f + smallBtnW, topY + pad + btnH)
+
+        tbSaveRect.set(editToolbarRect.right - pad - actionBtnW, topY + pad, editToolbarRect.right - pad, topY + pad + btnH)
+        tbResetRect.set(tbSaveRect.left - pad * 0.7f - actionBtnW, topY + pad, tbSaveRect.left - pad * 0.7f, topY + pad + btnH)
+        tbRemapRect.set(tbResetRect.left - pad * 0.7f - actionBtnW * 1.1f, topY + pad, tbResetRect.left - pad * 0.7f, topY + pad + btnH)
+    }
+
+    private fun rebuildThemeShaders() {
+        val w = viewW
+        val h = viewH
+        if (w <= 0f || h <= 0f) return
+        val theme = settings.theme
+
+        faceplatePaint.shader = LinearGradient(
             0f, 0f, 0f, h,
-            Color.parseColor("#0B0E14"),
-            Color.parseColor("#131823"),
+            theme.faceplateTop,
+            theme.faceplateBottom,
             Shader.TileMode.CLAMP
         )
-        whiteShellPaint.shader = LinearGradient(
-            0f, shellBounds.top, 0f, shellBounds.bottom,
-            Color.parseColor("#FAFBFD"),
-            Color.parseColor("#D9DFE9"),
+        contourShadePaint.shader = LinearGradient(
+            0f, 0f, 0f, h * 0.25f,
+            Color.argb(30, 0, 0, 0),
+            Color.argb(0, 0, 0, 0),
             Shader.TileMode.CLAMP
         )
         blackBridgePaint.shader = LinearGradient(
-            0f, bridgeTop, 0f, bridgeBottom,
-            Color.parseColor("#252A36"),
-            Color.parseColor("#101218"),
+            0f, bridgeTopY, 0f, bridgeBottomY,
+            theme.bridgeTop,
+            theme.bridgeBottom,
             Shader.TileMode.CLAMP
         )
         touchpadPaint.shader = LinearGradient(
-            0f, tpTop, 0f, tpBottom,
-            Color.parseColor("#F5F7FB"),
-            Color.parseColor("#DCE2EC"),
+            0f, touchpadRect.top, 0f, touchpadRect.bottom,
+            theme.touchpadTop,
+            theme.touchpadBottom,
             Shader.TileMode.CLAMP
         )
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = viewW
+        val h = viewH
         if (w <= 0f || h <= 0f) return
+        val theme = settings.theme
 
-        // 1. Deep Obsidian Ambient Backdrop
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
+        // 1. Full-screen Edge-to-Edge DualSense Faceplate
+        canvas.drawRect(0f, 0f, w, h, faceplatePaint)
+        canvas.drawPath(shoulderContourPath, contourShadePaint)
 
-        // 2. Shoulder Triggers & Bumpers (L2/L1, R2/R1)
+        // Subtle ergonomic grip shading along lower corners
+        buttonFillPaint.shader = RadialGradient(
+            w * 0.08f, h * 0.95f, w * 0.35f,
+            Color.argb(36, 0, 0, 0),
+            Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, h * 0.55f, w * 0.45f, h, buttonFillPaint)
+        buttonFillPaint.shader = RadialGradient(
+            w * 0.92f, h * 0.95f, w * 0.35f,
+            Color.argb(36, 0, 0, 0),
+            Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(w * 0.55f, h * 0.55f, w, h, buttonFillPaint)
+        buttonFillPaint.shader = null
+
+        // 2. Sculpted Lower Center Bridge
+        canvas.drawPath(blackBridgePath, blackBridgePaint)
+        shellRimPaint.strokeWidth = 2.2f
+        shellRimPaint.color = theme.bridgeRim
+        canvas.drawPath(blackBridgePath, shellRimPaint)
+
+        // 3. Shoulder Triggers & Bumpers (L2/L1, R2/R1)
         drawTrigger(canvas, l2Rect, "L2", controllerState.l2, animL2, isLeft = true)
         drawTrigger(canvas, r2Rect, "R2", controllerState.r2, animR2, isLeft = false)
         drawBumper(canvas, l1Rect, "L1", controllerState.l1, animL1)
         drawBumper(canvas, r1Rect, "R1", controllerState.r1, animR1)
-
-        // 3. Pearl White DualSense Body + Lower Black Bridge
-        canvas.drawPath(whiteShellPath, whiteShellPaint)
-        shellRimPaint.strokeWidth = 2.5f
-        shellRimPaint.color = Color.parseColor("#FFFFFF")
-        canvas.drawPath(whiteShellPath, shellRimPaint)
-
-        canvas.drawPath(blackBridgePath, blackBridgePaint)
-        shellRimPaint.strokeWidth = 2f
-        shellRimPaint.color = Color.parseColor("#353C4C")
-        canvas.drawPath(blackBridgePath, shellRimPaint)
 
         // 4. Touchpad + Dynamic Glowing Side Lightbars
         canvas.save()
@@ -466,13 +635,13 @@ class DualSenseControllerView @JvmOverloads constructor(
         }
         canvas.drawPath(touchpadPath, touchpadPaint)
         shellRimPaint.strokeWidth = 2f
-        shellRimPaint.color = if (controllerState.touchpad) Color.parseColor("#0078FF") else Color.parseColor("#BAC4D6")
+        shellRimPaint.color = if (controllerState.touchpad) Color.parseColor("#0078FF") else theme.touchpadBorder
         canvas.drawPath(touchpadPath, shellRimPaint)
         canvas.restore()
 
         drawLightbars(canvas)
 
-        // 5. Top Status Strip & Icons inside upper Touchpad
+        // 5. Status Bar & Icons inside upper Touchpad
         drawTouchpadHeader(canvas)
 
         // 6. Create & Options Pill Buttons
@@ -491,38 +660,51 @@ class DualSenseControllerView @JvmOverloads constructor(
         drawMicMuteBar(canvas)
 
         // 10. Dual Concave Analog Sticks & Optional L3/R3 Pills
-        drawAnalogStick(canvas, leftStickCx, leftStickCy, leftStickVisualX, leftStickVisualY, controllerState.l3)
-        drawAnalogStick(canvas, rightStickCx, rightStickCy, rightStickVisualX, rightStickVisualY, controllerState.r3)
+        val leftScale = layoutConfig.get(ControlGroupId.LEFT_STICK).scale
+        val rightScale = layoutConfig.get(ControlGroupId.RIGHT_STICK).scale
+        val baseStickR = min(w, h) * 0.145f
+        drawAnalogStick(canvas, leftStickCx, leftStickCy, baseStickR * leftScale, leftStickVisualX, leftStickVisualY, controllerState.l3)
+        drawAnalogStick(canvas, rightStickCx, rightStickCy, baseStickR * rightScale, rightStickVisualX, rightStickVisualY, controllerState.r3)
 
-        if (settings.showDedicatedL3R3) {
+        if (settings.showDedicatedL3R3 || isEditMode) {
             drawL3R3Pill(canvas, l3Rect, "L3", controllerState.l3, animL3)
             drawL3R3Pill(canvas, r3Rect, "R3", controllerState.r3, animR3)
+        }
+
+        // 11. Interactive Edit Mode Overlays + Floating Toolbar
+        if (isEditMode) {
+            drawEditModeOverlay(canvas)
         }
     }
 
     private fun resolveLightbarColor(): Int {
         return when {
             hasCustomLightbar -> Color.rgb(lightbarR, lightbarG, lightbarB)
-            connectionState == ConnectionState.CONNECTED -> Color.rgb(0, 128, 255)
+            connectionState == ConnectionState.CONNECTED -> settings.theme.defaultLightbar
             connectionState == ConnectionState.CONNECTING -> {
                 val pulse = ((sin(SystemClock.uptimeMillis() / 220.0) + 1.0) * 0.5).toFloat()
                 Color.rgb(0, (90 + pulse * 130).toInt(), 255)
             }
             connectionState == ConnectionState.ERROR -> Color.rgb(255, 70, 87)
-            else -> Color.rgb(26, 108, 232)
+            else -> settings.theme.defaultLightbar
         }
     }
 
     private fun drawLightbars(canvas: Canvas) {
         val barColor = resolveLightbarColor()
-        val glowAlpha = if (connectionState == ConnectionState.CONNECTED) 215 else 135
+        val glowAlpha = if (connectionState == ConnectionState.CONNECTED) 220 else 155
 
         glowPaint.color = Color.argb(glowAlpha, Color.red(barColor), Color.green(barColor), Color.blue(barColor))
         glowPaint.strokeWidth = 14f
         canvas.drawPath(leftLightbarPath, glowPaint)
         canvas.drawPath(rightLightbarPath, glowPaint)
 
-        lightbarCorePaint.color = Color.argb(255, min(255, Color.red(barColor) + 55), min(255, Color.green(barColor) + 55), min(255, Color.blue(barColor) + 55))
+        lightbarCorePaint.color = Color.argb(
+            255,
+            min(255, Color.red(barColor) + 55),
+            min(255, Color.green(barColor) + 55),
+            min(255, Color.blue(barColor) + 55)
+        )
         lightbarCorePaint.strokeWidth = 5.5f
         canvas.drawPath(leftLightbarPath, lightbarCorePaint)
         canvas.drawPath(rightLightbarPath, lightbarCorePaint)
@@ -533,98 +715,107 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun drawTouchpadHeader(canvas: Canvas) {
-        // Subtle pill inside top of touchpad
         buttonFillPaint.shader = null
-        buttonFillPaint.color = Color.argb(215, 20, 25, 36)
+        buttonFillPaint.color = Color.argb(222, 18, 23, 33)
         val r = statusPillRect.height() * 0.45f
         canvas.drawRoundRect(statusPillRect, r, r, buttonFillPaint)
 
-        // Status indicator dot
-        val dotColor = when (connectionState) {
-            ConnectionState.CONNECTED -> Color.parseColor("#2ECC71")
-            ConnectionState.CONNECTING -> Color.parseColor("#F5A623")
-            ConnectionState.ERROR -> Color.parseColor("#FF4757")
+        val dotColor = when {
+            isEditMode -> Color.parseColor("#00E5FF")
+            connectionState == ConnectionState.CONNECTED -> Color.parseColor("#2ECC71")
+            connectionState == ConnectionState.CONNECTING -> Color.parseColor("#F5A623")
+            connectionState == ConnectionState.ERROR -> Color.parseColor("#FF4757")
             else -> Color.parseColor("#7F8C9F")
         }
         dotPaint.color = dotColor
-        val dotX = statusPillRect.left + statusPillRect.height() * 0.45f
+        val dotX = statusPillRect.left + statusPillRect.height() * 0.42f
         val dotY = statusPillRect.centerY()
-        canvas.drawCircle(dotX, dotY, statusPillRect.height() * 0.16f, dotPaint)
+        canvas.drawCircle(dotX, dotY, statusPillRect.height() * 0.15f, dotPaint)
 
-        // Status text
         uiTextPaint.color = Color.parseColor("#EDF2FA")
-        uiTextPaint.textSize = statusPillRect.height() * 0.37f
+        uiTextPaint.textSize = statusPillRect.height() * 0.36f
         uiTextPaint.textAlign = Paint.Align.LEFT
-        val maxTextWidth = btIconRect.left - (dotX + statusPillRect.height() * 0.45f)
-        var display = statusText
-        while (display.length > 6 && uiTextPaint.measureText(display) > maxTextWidth) {
+        val maxTextWidth = editIconRect.left - (dotX + statusPillRect.height() * 0.42f)
+        val prefix = if (settings.gyroEnabled && !isEditMode) "GYRO • " else ""
+        var display = if (isEditMode) "Editando Layout" else "$prefix$statusText"
+        while (display.length > 5 && uiTextPaint.measureText(display) > maxTextWidth) {
             display = display.dropLast(4) + "..."
         }
         val textBaseline = dotY - (uiTextPaint.descent() + uiTextPaint.ascent()) * 0.5f
-        canvas.drawText(display, dotX + statusPillRect.height() * 0.35f, textBaseline, uiTextPaint)
+        canvas.drawText(display, dotX + statusPillRect.height() * 0.32f, textBaseline, uiTextPaint)
 
-        // Bluetooth button circle
-        drawHeaderActionIcon(canvas, btIconRect, isBluetooth = true)
-        drawHeaderActionIcon(canvas, settingsIconRect, isBluetooth = false)
+        drawHeaderActionIcon(canvas, editIconRect, kind = 0)
+        drawHeaderActionIcon(canvas, btIconRect, kind = 1)
+        drawHeaderActionIcon(canvas, settingsIconRect, kind = 2)
     }
 
-    private fun drawHeaderActionIcon(canvas: Canvas, rect: RectF, isBluetooth: Boolean) {
+    private fun drawHeaderActionIcon(canvas: Canvas, rect: RectF, kind: Int) {
         val cx = rect.centerX()
         val cy = rect.centerY()
         val radius = rect.width() * 0.46f
         buttonFillPaint.shader = null
-        buttonFillPaint.color = if (isBluetooth && connectionState == ConnectionState.CONNECTED) {
-            Color.parseColor("#0078FF")
-        } else {
-            Color.parseColor("#2B3345")
+        buttonFillPaint.color = when {
+            kind == 0 && isEditMode -> Color.parseColor("#00B8D4")
+            kind == 1 && connectionState == ConnectionState.CONNECTED -> Color.parseColor("#0078FF")
+            else -> Color.parseColor("#2B3345")
         }
         canvas.drawCircle(cx, cy, radius, buttonFillPaint)
 
         symbolPaint.color = Color.WHITE
-        symbolPaint.strokeWidth = max(2.2f, radius * 0.14f)
+        symbolPaint.strokeWidth = max(2f, radius * 0.14f)
 
-        if (isBluetooth) {
-            // Classic Bluetooth rune
-            val s = radius * 0.46f
-            tmpPath.reset()
-            tmpPath.moveTo(cx - s * 0.45f, cy - s * 0.45f)
-            tmpPath.lineTo(cx + s * 0.45f, cy + s * 0.45f)
-            tmpPath.lineTo(cx, cy + s * 0.9f)
-            tmpPath.lineTo(cx, cy - s * 0.9f)
-            tmpPath.lineTo(cx + s * 0.45f, cy - s * 0.45f)
-            tmpPath.lineTo(cx - s * 0.45f, cy + s * 0.45f)
-            canvas.drawPath(tmpPath, symbolPaint)
-        } else {
-            // Settings gear
-            val rInner = radius * 0.28f
-            val rOuter = radius * 0.52f
-            canvas.drawCircle(cx, cy, rInner, symbolPaint)
-            for (i in 0 until 6) {
-                val angle = (i * 60.0) * PI / 180.0
-                val x1 = cx + cos(angle).toFloat() * (rInner * 1.25f)
-                val y1 = cy + sin(angle).toFloat() * (rInner * 1.25f)
-                val x2 = cx + cos(angle).toFloat() * rOuter
-                val y2 = cy + sin(angle).toFloat() * rOuter
-                canvas.drawLine(x1, y1, x2, y2, symbolPaint)
+        when (kind) {
+            0 -> { // Layout move / crosshair icon
+                val s = radius * 0.50f
+                canvas.drawLine(cx - s, cy, cx + s, cy, symbolPaint)
+                canvas.drawLine(cx, cy - s, cx, cy + s, symbolPaint)
+                val a = s * 0.34f
+                canvas.drawLine(cx - a, cy - s + a, cx, cy - s, symbolPaint)
+                canvas.drawLine(cx + a, cy - s + a, cx, cy - s, symbolPaint)
+                canvas.drawLine(cx - a, cy + s - a, cx, cy + s, symbolPaint)
+                canvas.drawLine(cx + a, cy + s - a, cx, cy + s, symbolPaint)
+            }
+            1 -> { // Bluetooth rune
+                val s = radius * 0.44f
+                tmpPath.reset()
+                tmpPath.moveTo(cx - s * 0.45f, cy - s * 0.45f)
+                tmpPath.lineTo(cx + s * 0.45f, cy + s * 0.45f)
+                tmpPath.lineTo(cx, cy + s * 0.9f)
+                tmpPath.lineTo(cx, cy - s * 0.9f)
+                tmpPath.lineTo(cx + s * 0.45f, cy - s * 0.45f)
+                tmpPath.lineTo(cx - s * 0.45f, cy + s * 0.45f)
+                canvas.drawPath(tmpPath, symbolPaint)
+            }
+            else -> { // Settings gear
+                val rInner = radius * 0.27f
+                val rOuter = radius * 0.50f
+                canvas.drawCircle(cx, cy, rInner, symbolPaint)
+                for (i in 0 until 6) {
+                    val angle = (i * 60.0) * PI / 180.0
+                    val x1 = cx + cos(angle).toFloat() * (rInner * 1.25f)
+                    val y1 = cy + sin(angle).toFloat() * (rInner * 1.25f)
+                    val x2 = cx + cos(angle).toFloat() * rOuter
+                    val y2 = cy + sin(angle).toFloat() * rOuter
+                    canvas.drawLine(x1, y1, x2, y2, symbolPaint)
+                }
             }
         }
     }
 
     private fun drawTrigger(canvas: Canvas, rect: RectF, label: String, value: Float, anim: Float, isLeft: Boolean) {
-        val pressOffset = anim * 5f
+        val theme = settings.theme
+        val pressOffset = anim * 4f
         val r = RectF(rect.left, rect.top + pressOffset, rect.right, rect.bottom + pressOffset)
         val corner = r.height() * 0.36f
 
-        // Matte-black sculpted trigger shell
         buttonFillPaint.shader = LinearGradient(
             0f, r.top, 0f, r.bottom,
-            Color.parseColor("#353B48"),
-            Color.parseColor("#181B22"),
+            theme.triggerTop,
+            theme.triggerBottom,
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(r, corner, corner, buttonFillPaint)
 
-        // Analog pull fill bar
         if (value > 0.02f) {
             canvas.save()
             tmpPath.reset()
@@ -634,17 +825,16 @@ class DualSenseControllerView @JvmOverloads constructor(
             val fillTop = r.bottom - r.height() * value
             buttonFillPaint.shader = LinearGradient(
                 0f, fillTop, 0f, r.bottom,
-                Color.argb(180, 0, 140, 255),
-                Color.argb(220, 0, 90, 225),
+                Color.argb(185, 0, 145, 255),
+                Color.argb(225, 0, 90, 225),
                 Shader.TileMode.CLAMP
             )
             canvas.drawRect(r.left, fillTop, r.right, r.bottom, buttonFillPaint)
             canvas.restore()
         }
 
-        // Subtle grip ridges matching reference photo
         buttonStrokePaint.color = Color.argb(45, 255, 255, 255)
-        buttonStrokePaint.strokeWidth = 1.5f
+        buttonStrokePaint.strokeWidth = 1.4f
         for (i in 1..3) {
             val y = r.top + r.height() * (0.22f * i)
             canvas.drawLine(r.left + r.width() * 0.16f, y, r.right - r.width() * 0.16f, y, buttonStrokePaint)
@@ -655,7 +845,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         canvas.drawRoundRect(r, corner, corner, buttonStrokePaint)
 
         labelPaint.color = Color.WHITE
-        labelPaint.textSize = r.height() * 0.36f
+        labelPaint.textSize = r.height() * 0.38f
         val pct = if (value > 0.03f) " ${(value * 100).toInt()}%" else ""
         val text = if (isLeft) "$label$pct" else "$pct $label".trim()
         val baseline = r.centerY() - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
@@ -664,14 +854,15 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun drawBumper(canvas: Canvas, rect: RectF, label: String, pressed: Boolean, anim: Float) {
-        val pressOffset = anim * 4f
+        val theme = settings.theme
+        val pressOffset = anim * 3.5f
         val r = RectF(rect.left, rect.top + pressOffset, rect.right, rect.bottom + pressOffset)
         val corner = r.height() * 0.45f
 
         buttonFillPaint.shader = LinearGradient(
             0f, r.top, 0f, r.bottom,
-            if (pressed) Color.parseColor("#0078FF") else Color.parseColor("#2B303C"),
-            if (pressed) Color.parseColor("#004DB3") else Color.parseColor("#161920"),
+            if (pressed) Color.parseColor("#0078FF") else theme.triggerTop,
+            if (pressed) Color.parseColor("#004DB3") else theme.triggerBottom,
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(r, corner, corner, buttonFillPaint)
@@ -688,6 +879,7 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun drawPillButton(canvas: Canvas, rect: RectF, pressed: Boolean, anim: Float, isCreate: Boolean) {
+        val theme = settings.theme
         val scale = 1f - anim * 0.08f
         canvas.save()
         canvas.scale(scale, scale, rect.centerX(), rect.centerY())
@@ -695,20 +887,19 @@ class DualSenseControllerView @JvmOverloads constructor(
         val r = rect.width() * 0.5f
         buttonFillPaint.shader = LinearGradient(
             rect.left, rect.top, rect.right, rect.bottom,
-            if (pressed) Color.parseColor("#4DA6FF") else Color.parseColor("#F4F7FC"),
-            if (pressed) Color.parseColor("#0066DD") else Color.parseColor("#C7D0DF"),
+            if (pressed) Color.parseColor("#4DA6FF") else theme.pillTop,
+            if (pressed) Color.parseColor("#0066DD") else theme.pillBottom,
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, r, r, buttonFillPaint)
 
-        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else Color.parseColor("#9AA6BA")
+        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else theme.buttonBorder
         buttonStrokePaint.strokeWidth = 2f
         canvas.drawRoundRect(rect, r, r, buttonStrokePaint)
 
-        // DualSense Create (3 radiating lines) / Options (3 horizontal bars) icon above pill
-        symbolPaint.color = Color.parseColor("#5B6578")
-        symbolPaint.strokeWidth = 2.4f
-        val iconY = rect.top - rect.height() * 0.25f
+        symbolPaint.color = theme.iconTint
+        symbolPaint.strokeWidth = 2.3f
+        val iconY = rect.top - rect.height() * 0.24f
         val cx = rect.centerX()
         if (isCreate) {
             canvas.drawLine(cx - 8f, iconY - 3f, cx - 12f, iconY - 11f, symbolPaint)
@@ -725,9 +916,9 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun drawDPad(canvas: Canvas) {
-        // Subtle recessed circular housing
+        val theme = settings.theme
         buttonFillPaint.shader = null
-        buttonFillPaint.color = Color.argb(36, 130, 145, 175)
+        buttonFillPaint.color = if (theme.isDarkSurface) Color.argb(70, 0, 0, 0) else Color.argb(38, 120, 138, 170)
         canvas.drawCircle(dpadCx, dpadCy, dpadRadius * 0.96f, buttonFillPaint)
 
         val d = controllerState.dpad
@@ -755,13 +946,13 @@ class DualSenseControllerView @JvmOverloads constructor(
         halfW: Float,
         pressed: Boolean
     ) {
+        val theme = settings.theme
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(angleDeg)
         val scale = if (pressed) 0.92f else 1f
         canvas.scale(scale, scale)
 
-        // Sculpted DualSense chevron petal pointing toward center (down in local coords)
         tmpPath.reset()
         tmpPath.moveTo(-halfW * 0.85f, -len * 0.72f)
         tmpPath.quadTo(0f, -len * 0.92f, halfW * 0.85f, -len * 0.72f)
@@ -772,18 +963,17 @@ class DualSenseControllerView @JvmOverloads constructor(
 
         buttonFillPaint.shader = LinearGradient(
             0f, -len, 0f, len,
-            if (pressed) Color.parseColor("#8BC6FF") else Color.parseColor("#FFFFFF"),
-            if (pressed) Color.parseColor("#0078FF") else Color.parseColor("#D5DCE8"),
+            if (pressed) Color.parseColor("#8BC6FF") else theme.buttonTop,
+            if (pressed) Color.parseColor("#0078FF") else theme.buttonBottom,
             Shader.TileMode.CLAMP
         )
         canvas.drawPath(tmpPath, buttonFillPaint)
 
-        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else Color.parseColor("#B5C0D2")
+        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else theme.buttonBorder
         buttonStrokePaint.strokeWidth = 2.2f
         canvas.drawPath(tmpPath, buttonStrokePaint)
 
-        // Frosted inner directional arrow
-        symbolPaint.color = if (pressed) Color.WHITE else Color.parseColor("#8B95A8")
+        symbolPaint.color = if (pressed) Color.WHITE else theme.symbolColor
         symbolPaint.strokeWidth = max(2.2f, halfW * 0.14f)
         val aW = halfW * 0.34f
         val aH = len * 0.22f
@@ -798,7 +988,6 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun drawFaceButtons(canvas: Canvas) {
-        // Diamond layout: Triangle (top), Circle (right), Cross (bottom), Square (left)
         drawCrystalFaceButton(canvas, faceCx, faceCy - faceOrbit, 0, controllerState.triangle, animTriangle)
         drawCrystalFaceButton(canvas, faceCx + faceOrbit, faceCy, 1, controllerState.circle, animCircle)
         drawCrystalFaceButton(canvas, faceCx, faceCy + faceOrbit, 2, controllerState.cross, animCross)
@@ -813,39 +1002,46 @@ class DualSenseControllerView @JvmOverloads constructor(
         pressed: Boolean,
         anim: Float
     ) {
+        val theme = settings.theme
         val scale = 1f - anim * 0.09f
         canvas.save()
         canvas.scale(scale, scale, cx, cy)
 
-        // Subtle outer halo when pressed
         if (anim > 0.02f) {
             buttonFillPaint.shader = null
             buttonFillPaint.color = Color.argb((anim * 130).toInt(), 0, 128, 255)
             canvas.drawCircle(cx, cy, faceBtnRadius * 1.24f, buttonFillPaint)
         }
 
-        // Frosted crystal dome gradient matching PS5 white DualSense buttons
         buttonFillPaint.shader = RadialGradient(
             cx - faceBtnRadius * 0.25f,
             cy - faceBtnRadius * 0.25f,
             faceBtnRadius * 1.2f,
-            if (pressed) Color.parseColor("#E3F0FF") else Color.parseColor("#FFFFFF"),
-            if (pressed) Color.parseColor("#92C5FF") else Color.parseColor("#D4DCE9"),
+            if (pressed) Color.parseColor("#E3F0FF") else theme.buttonTop,
+            if (pressed) Color.parseColor("#92C5FF") else theme.buttonBottom,
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, faceBtnRadius, buttonFillPaint)
 
-        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else Color.parseColor("#AEB9CC")
+        buttonStrokePaint.color = if (pressed) Color.parseColor("#0078FF") else theme.buttonBorder
         buttonStrokePaint.strokeWidth = 2.4f
         canvas.drawCircle(cx, cy, faceBtnRadius, buttonStrokePaint)
 
-        // Crisp DualSense monochromatic silver-grey symbol (or PS blue when pressed)
         val symSize = faceBtnRadius * 0.44f
-        symbolPaint.color = if (pressed) Color.parseColor("#0055CC") else Color.parseColor("#6E7789")
+        symbolPaint.color = when {
+            pressed -> Color.parseColor("#0055CC")
+            theme.useClassicColoredSymbols -> when (type) {
+                0 -> Color.parseColor("#2ECC71")
+                1 -> Color.parseColor("#FF5252")
+                2 -> Color.parseColor("#4DA6FF")
+                else -> Color.parseColor("#FF70B8")
+            }
+            else -> theme.symbolColor
+        }
         symbolPaint.strokeWidth = max(3f, faceBtnRadius * 0.13f)
 
         when (type) {
-            0 -> { // Triangle
+            0 -> {
                 tmpPath.reset()
                 tmpPath.moveTo(cx, cy - symSize * 0.95f)
                 tmpPath.lineTo(cx + symSize * 0.92f, cy + symSize * 0.72f)
@@ -853,15 +1049,13 @@ class DualSenseControllerView @JvmOverloads constructor(
                 tmpPath.close()
                 canvas.drawPath(tmpPath, symbolPaint)
             }
-            1 -> { // Circle
-                canvas.drawCircle(cx, cy, symSize * 0.88f, symbolPaint)
-            }
-            2 -> { // Cross
+            1 -> canvas.drawCircle(cx, cy, symSize * 0.88f, symbolPaint)
+            2 -> {
                 val s = symSize * 0.78f
                 canvas.drawLine(cx - s, cy - s, cx + s, cy + s, symbolPaint)
                 canvas.drawLine(cx + s, cy - s, cx - s, cy + s, symbolPaint)
             }
-            3 -> { // Square
+            3 -> {
                 val s = symSize * 0.78f
                 canvas.drawRect(cx - s, cy - s, cx + s, cy + s, symbolPaint)
             }
@@ -873,18 +1067,17 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     private fun drawSpeakerGrille(canvas: Canvas) {
         dotPaint.color = Color.parseColor("#090B0F")
-        val dotR = max(2.2f, width * 0.0026f)
+        val dotR = max(2.2f, viewW * 0.0026f)
         val spacing = dotR * 3.2f
-        val startY = touchpadRect.bottom + height * 0.048f
+        val startY = psCy - psRadius - spacing * 3.1f
+        val cx = psCx
 
-        // Top row: 5 dots
         for (i in -2..2) {
-            canvas.drawCircle(psCx + i * spacing, startY, dotR, dotPaint)
+            canvas.drawCircle(cx + i * spacing, startY, dotR, dotPaint)
         }
-        // Bottom row: 4 dots
         for (i in 0 until 4) {
             val offset = (i - 1.5f) * spacing
-            canvas.drawCircle(psCx + offset, startY + spacing * 0.9f, dotR, dotPaint)
+            canvas.drawCircle(cx + offset, startY + spacing * 0.9f, dotR, dotPaint)
         }
     }
 
@@ -926,65 +1119,65 @@ class DualSenseControllerView @JvmOverloads constructor(
         }
         canvas.drawRoundRect(micMuteRect, r, r, buttonFillPaint)
 
-        labelPaint.color = if (controllerState.micMute) Color.parseColor("#FF9F1A") else Color.parseColor("#697387")
-        labelPaint.textSize = micMuteRect.height() * 0.95f
-        canvas.drawText("MIC", micMuteRect.centerX(), micMuteRect.bottom + micMuteRect.height() * 1.15f, labelPaint)
+        labelPaint.color = if (controllerState.micMute) Color.parseColor("#FF9F1A") else Color.parseColor("#8A94A8")
+        labelPaint.textSize = micMuteRect.height() * 0.90f
+        canvas.drawText("MIC", micMuteRect.centerX(), micMuteRect.bottom + micMuteRect.height() * 1.1f, labelPaint)
     }
 
     private fun drawAnalogStick(
         canvas: Canvas,
         cx: Float,
         cy: Float,
+        wellRadius: Float,
         normX: Float,
         normY: Float,
         isPressedL3R3: Boolean
     ) {
-        // Deep recessed socket
+        val knobR = wellRadius * 0.64f
+        val travel = wellRadius * 0.64f
+
         buttonFillPaint.shader = RadialGradient(
-            cx, cy, stickWellRadius,
+            cx, cy, wellRadius,
             Color.parseColor("#0B0D12"),
             Color.parseColor("#232834"),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, stickWellRadius, buttonFillPaint)
+        canvas.drawCircle(cx, cy, wellRadius, buttonFillPaint)
 
         buttonStrokePaint.color = if (isPressedL3R3) Color.parseColor("#0078FF") else Color.parseColor("#394052")
         buttonStrokePaint.strokeWidth = if (isPressedL3R3) 3.5f else 2f
-        canvas.drawCircle(cx, cy, stickWellRadius, buttonStrokePaint)
+        canvas.drawCircle(cx, cy, wellRadius, buttonStrokePaint)
 
-        val kx = cx + normX * stickMaxTravel
-        val ky = cy + normY * stickMaxTravel
+        val kx = cx + normX * travel
+        val ky = cy + normY * travel
 
-        // Soft drop shadow beneath thumbstick cap
         buttonFillPaint.shader = null
         buttonFillPaint.color = Color.argb(145, 0, 0, 0)
-        canvas.drawCircle(kx + 3f, ky + 6f, stickKnobRadius * 1.02f, buttonFillPaint)
+        canvas.drawCircle(kx + 3f, ky + 6f, knobR * 1.02f, buttonFillPaint)
 
-        // Textured rubber outer ring
         buttonFillPaint.shader = RadialGradient(
-            kx - stickKnobRadius * 0.2f,
-            ky - stickKnobRadius * 0.25f,
-            stickKnobRadius * 1.15f,
+            kx - knobR * 0.2f,
+            ky - knobR * 0.25f,
+            knobR * 1.15f,
             Color.parseColor("#3A404E"),
             Color.parseColor("#181B22"),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(kx, ky, stickKnobRadius, buttonFillPaint)
+        canvas.drawCircle(kx, ky, knobR, buttonFillPaint)
 
-        // Concave inner dish
         buttonFillPaint.shader = RadialGradient(
-            kx + stickKnobRadius * 0.15f,
-            ky + stickKnobRadius * 0.15f,
-            stickKnobRadius * 0.72f,
+            kx + knobR * 0.15f,
+            ky + knobR * 0.15f,
+            knobR * 0.72f,
             Color.parseColor("#151820"),
             Color.parseColor("#2C313E"),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(kx, ky, stickKnobRadius * 0.68f, buttonFillPaint)
+        canvas.drawCircle(kx, ky, knobR * 0.68f, buttonFillPaint)
 
         buttonStrokePaint.color = if (isPressedL3R3) Color.parseColor("#4DA6FF") else Color.parseColor("#4E5668")
         buttonStrokePaint.strokeWidth = 2f
-        canvas.drawCircle(kx, ky, stickKnobRadius, buttonStrokePaint)
+        canvas.drawCircle(kx, ky, knobR, buttonStrokePaint)
         buttonFillPaint.shader = null
     }
 
@@ -1010,9 +1203,104 @@ class DualSenseControllerView @JvmOverloads constructor(
         canvas.restore()
     }
 
+    private fun getGroupBounds(id: ControlGroupId): RectF {
+        val w = viewW
+        val h = viewH
+        val baseStickR = min(w, h) * 0.145f
+        return when (id) {
+            ControlGroupId.L2 -> RectF(l2Rect)
+            ControlGroupId.L1 -> RectF(l1Rect)
+            ControlGroupId.R2 -> RectF(r2Rect)
+            ControlGroupId.R1 -> RectF(r1Rect)
+            ControlGroupId.TOUCHPAD -> RectF(touchpadRect)
+            ControlGroupId.CREATE -> RectF(createRect)
+            ControlGroupId.OPTIONS -> RectF(optionsRect)
+            ControlGroupId.L3 -> RectF(l3Rect)
+            ControlGroupId.R3 -> RectF(r3Rect)
+            ControlGroupId.MIC -> RectF(micMuteRect.left - 12f, micMuteRect.top - 12f, micMuteRect.right + 12f, micMuteRect.bottom + 24f)
+            ControlGroupId.PS -> RectF(psCx - psRadius * 1.2f, psCy - psRadius * 1.2f, psCx + psRadius * 1.2f, psCy + psRadius * 1.2f)
+            ControlGroupId.DPAD -> RectF(dpadCx - dpadRadius, dpadCy - dpadRadius, dpadCx + dpadRadius, dpadCy + dpadRadius)
+            ControlGroupId.FACE -> {
+                val r = faceOrbit + faceBtnRadius * 1.15f
+                RectF(faceCx - r, faceCy - r, faceCx + r, faceCy + r)
+            }
+            ControlGroupId.LEFT_STICK -> {
+                val r = baseStickR * layoutConfig.get(ControlGroupId.LEFT_STICK).scale
+                RectF(leftStickCx - r, leftStickCy - r, leftStickCx + r, leftStickCy + r)
+            }
+            ControlGroupId.RIGHT_STICK -> {
+                val r = baseStickR * layoutConfig.get(ControlGroupId.RIGHT_STICK).scale
+                RectF(rightStickCx - r, rightStickCy - r, rightStickCx + r, rightStickCy + r)
+            }
+        }
+    }
+
+    private fun drawEditModeOverlay(canvas: Canvas) {
+        // Subtle dim wash over screen so selection boxes pop cleanly
+        canvas.drawColor(Color.argb(68, 8, 12, 20))
+
+        for (id in ControlGroupId.entries) {
+            val b = getGroupBounds(id)
+            val isSel = id == selectedGroup
+            editDashPaint.color = if (isSel) Color.parseColor("#00E5FF") else Color.argb(170, 95, 170, 255)
+            editDashPaint.strokeWidth = if (isSel) 4f else 2.2f
+            canvas.drawRoundRect(b, 14f, 14f, editDashPaint)
+
+            if (isSel) {
+                buttonFillPaint.shader = null
+                buttonFillPaint.color = Color.argb(38, 0, 229, 255)
+                canvas.drawRoundRect(b, 14f, 14f, buttonFillPaint)
+            }
+        }
+
+        // Floating Editor Toolbar
+        val tbR = editToolbarRect.height() * 0.35f
+        buttonFillPaint.shader = null
+        buttonFillPaint.color = Color.argb(242, 16, 21, 32)
+        canvas.drawRoundRect(editToolbarRect, tbR, tbR, buttonFillPaint)
+
+        buttonStrokePaint.color = Color.parseColor("#00A8FF")
+        buttonStrokePaint.strokeWidth = 2.5f
+        canvas.drawRoundRect(editToolbarRect, tbR, tbR, buttonStrokePaint)
+
+        drawToolbarButton(canvas, tbMinusRect, "−", Color.parseColor("#2A3346"), pressed = pressedToolbarBtn == 0)
+        drawToolbarButton(canvas, tbPlusRect, "+", Color.parseColor("#2A3346"), pressed = pressedToolbarBtn == 1)
+        drawToolbarButton(canvas, tbRemapRect, "Mapear", Color.parseColor("#35415C"), pressed = pressedToolbarBtn == 2)
+        drawToolbarButton(canvas, tbResetRect, "Resetar", Color.parseColor("#472C35"), pressed = pressedToolbarBtn == 3)
+        drawToolbarButton(canvas, tbSaveRect, "Salvar", Color.parseColor("#0078FF"), pressed = pressedToolbarBtn == 4)
+
+        val scalePct = (layoutConfig.get(selectedGroup).scale * 100f).roundToInt()
+        val infoLeft = tbPlusRect.right + 10f
+        val infoRight = tbRemapRect.left - 10f
+        val infoCx = (infoLeft + infoRight) * 0.5f
+        labelPaint.color = Color.WHITE
+        labelPaint.textSize = editToolbarRect.height() * 0.27f
+        val baseline = editToolbarRect.centerY() - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
+        canvas.drawText("${selectedGroup.label} ($scalePct%)", infoCx, baseline, labelPaint)
+    }
+
+    private fun drawToolbarButton(canvas: Canvas, rect: RectF, text: String, fill: Int, pressed: Boolean) {
+        val r = rect.height() * 0.32f
+        buttonFillPaint.shader = null
+        buttonFillPaint.color = if (pressed) Color.parseColor("#4DA6FF") else fill
+        canvas.drawRoundRect(rect, r, r, buttonFillPaint)
+
+        buttonStrokePaint.color = Color.argb(120, 255, 255, 255)
+        buttonStrokePaint.strokeWidth = 1.5f
+        canvas.drawRoundRect(rect, r, r, buttonStrokePaint)
+
+        labelPaint.color = Color.WHITE
+        labelPaint.textSize = rect.height() * 0.40f
+        val baseline = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
+        canvas.drawText(text, rect.centerX(), baseline, labelPaint)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        when (action) {
+        if (isEditMode) {
+            return handleEditModeTouch(event)
+        }
+
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val idx = event.actionIndex
                 val id = event.getPointerId(idx)
@@ -1029,15 +1317,115 @@ class DualSenseControllerView @JvmOverloads constructor(
                 val id = event.getPointerId(idx)
                 handlePointerUp(id)
             }
-            MotionEvent.ACTION_CANCEL -> {
-                resetAllInputs()
+            MotionEvent.ACTION_CANCEL -> resetAllInputs()
+        }
+        return true
+    }
+
+    private fun handleEditModeTouch(event: MotionEvent): Boolean {
+        val x = event.x
+        val y = event.y
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressedToolbarBtn = when {
+                    tbMinusRect.contains(x, y) -> 0
+                    tbPlusRect.contains(x, y) -> 1
+                    tbRemapRect.contains(x, y) -> 2
+                    tbResetRect.contains(x, y) -> 3
+                    tbSaveRect.contains(x, y) -> 4
+                    else -> -1
+                }
+                if (pressedToolbarBtn >= 0) {
+                    hapticEngine?.onFaceButtonPress()
+                    invalidate()
+                    return true
+                }
+
+                // Select whichever group was tapped (check smaller/foreground controls first)
+                val hitOrder = listOf(
+                    ControlGroupId.L3, ControlGroupId.R3,
+                    ControlGroupId.PS, ControlGroupId.MIC,
+                    ControlGroupId.CREATE, ControlGroupId.OPTIONS,
+                    ControlGroupId.L1, ControlGroupId.L2,
+                    ControlGroupId.R1, ControlGroupId.R2,
+                    ControlGroupId.LEFT_STICK, ControlGroupId.RIGHT_STICK,
+                    ControlGroupId.DPAD, ControlGroupId.FACE,
+                    ControlGroupId.TOUCHPAD
+                )
+                for (id in hitOrder) {
+                    val b = getGroupBounds(id)
+                    if (hitRectExpanded(b, x, y, 12f)) {
+                        selectedGroup = id
+                        dragPointerId = event.getPointerId(0)
+                        dragLastX = x
+                        dragLastY = y
+                        computeEditToolbarRect()
+                        hapticEngine?.onDpadTick()
+                        invalidate()
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragPointerId != MotionEvent.INVALID_POINTER_ID && viewW > 0f && viewH > 0f) {
+                    val idx = event.findPointerIndex(dragPointerId)
+                    if (idx >= 0) {
+                        val curX = event.getX(idx)
+                        val curY = event.getY(idx)
+                        val deltaDx = (curX - dragLastX) / viewW
+                        val deltaDy = (curY - dragLastY) / viewH
+                        dragLastX = curX
+                        dragLastY = curY
+
+                        val cur = layoutConfig.get(selectedGroup)
+                        layoutConfig.set(
+                            selectedGroup,
+                            GroupTransform(cur.dx + deltaDx, cur.dy + deltaDy, cur.scale)
+                        )
+                        recomputeGeometry()
+                        invalidate()
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragPointerId = MotionEvent.INVALID_POINTER_ID
+                val btn = pressedToolbarBtn
+                pressedToolbarBtn = -1
+                if (btn >= 0) {
+                    when (btn) {
+                        0 -> {
+                            val cur = layoutConfig.get(selectedGroup)
+                            layoutConfig.set(selectedGroup, cur.copy(scale = cur.scale - 0.08f))
+                            recomputeGeometry()
+                        }
+                        1 -> {
+                            val cur = layoutConfig.get(selectedGroup)
+                            layoutConfig.set(selectedGroup, cur.copy(scale = cur.scale + 0.08f))
+                            recomputeGeometry()
+                        }
+                        2 -> listener?.onRemapRequested()
+                        3 -> {
+                            layoutConfig.reset()
+                            recomputeGeometry()
+                        }
+                        4 -> {
+                            isEditMode = false
+                            listener?.onLayoutSaved(layoutConfig)
+                        }
+                    }
+                }
+                invalidate()
             }
         }
         return true
     }
 
     private fun handlePointerDown(pointerId: Int, x: Float, y: Float) {
-        // 1. Header action icons first (highest priority inside touchpad top bar)
+        if (editIconRect.contains(x, y)) {
+            pointerMap[pointerId] = PointerAssignment(Zone.UI_EDIT)
+            hapticEngine?.onFaceButtonPress()
+            return
+        }
         if (btIconRect.contains(x, y)) {
             pointerMap[pointerId] = PointerAssignment(Zone.UI_BT)
             hapticEngine?.onFaceButtonPress()
@@ -1049,7 +1437,6 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 2. Shoulders & Triggers
         if (hitRectExpanded(l2Rect, x, y, 16f)) {
             pointerMap[pointerId] = PointerAssignment(Zone.L2)
             updateTriggerFromTouch(isLeft = true, y = y)
@@ -1081,8 +1468,8 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 3. Analog Sticks (with optional double-tap L3/R3)
-        if (hypot(x - leftStickCx, y - leftStickCy) <= stickWellRadius * 1.25f) {
+        val leftStickR = (min(viewW, viewH) * 0.145f) * layoutConfig.get(ControlGroupId.LEFT_STICK).scale
+        if (hypot(x - leftStickCx, y - leftStickCy) <= leftStickR * 1.25f) {
             pointerMap[pointerId] = PointerAssignment(Zone.LEFT_STICK)
             if (settings.doubleTapL3R3) {
                 val now = SystemClock.uptimeMillis()
@@ -1097,7 +1484,9 @@ class DualSenseControllerView @JvmOverloads constructor(
             updateStickFromTouch(isLeft = true, x = x, y = y)
             return
         }
-        if (hypot(x - rightStickCx, y - rightStickCy) <= stickWellRadius * 1.25f) {
+
+        val rightStickR = (min(viewW, viewH) * 0.145f) * layoutConfig.get(ControlGroupId.RIGHT_STICK).scale
+        if (hypot(x - rightStickCx, y - rightStickCy) <= rightStickR * 1.25f) {
             pointerMap[pointerId] = PointerAssignment(Zone.RIGHT_STICK)
             if (settings.doubleTapL3R3) {
                 val now = SystemClock.uptimeMillis()
@@ -1113,7 +1502,6 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 4. Dedicated L3/R3 pills
         if (settings.showDedicatedL3R3 && hitRectExpanded(l3Rect, x, y, 16f)) {
             pointerMap[pointerId] = PointerAssignment(Zone.L3)
             controllerState.l3 = true
@@ -1131,7 +1519,6 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 5. D-Pad cluster
         if (hypot(x - dpadCx, y - dpadCy) <= dpadRadius * 1.2f) {
             val dir = computeDpadDirection(x, y)
             pointerMap[pointerId] = PointerAssignment(Zone.DPAD, dir)
@@ -1146,7 +1533,6 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 6. Face Buttons cluster (supports multi-button thumb roll)
         if (hypot(x - faceCx, y - faceCy) <= faceOrbit + faceBtnRadius * 1.55f) {
             val btnIdx = findClosestFaceButton(x, y)
             pointerMap[pointerId] = PointerAssignment(Zone.FACE_CLUSTER, btnIdx)
@@ -1154,7 +1540,6 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        // 7. Create, Options, PS, Mic Mute, Touchpad
         if (hitRectExpanded(createRect, x, y, 18f)) {
             pointerMap[pointerId] = PointerAssignment(Zone.CREATE)
             controllerState.create = true
@@ -1229,6 +1614,7 @@ class DualSenseControllerView @JvmOverloads constructor(
     private fun handlePointerUp(pointerId: Int) {
         val assign = pointerMap.remove(pointerId) ?: return
         when (assign.zone) {
+            Zone.UI_EDIT -> listener?.onEditLayoutClicked()
             Zone.UI_BT -> listener?.onBluetoothButtonClicked()
             Zone.UI_SETTINGS -> listener?.onSettingsButtonClicked()
             Zone.LEFT_STICK -> {
@@ -1297,9 +1683,7 @@ class DualSenseControllerView @JvmOverloads constructor(
                 notifyStateChanged()
                 invalidate()
             }
-            Zone.FACE_CLUSTER -> {
-                syncFaceButtonsFromPointers(fireHaptic = false)
-            }
+            Zone.FACE_CLUSTER -> syncFaceButtonsFromPointers(fireHaptic = false)
             Zone.CREATE -> {
                 controllerState.create = hasPointerInZone(Zone.CREATE)
                 notifyStateChanged()
@@ -1365,10 +1749,10 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     private fun findClosestFaceButton(x: Float, y: Float): Int {
         val centers = arrayOf(
-            faceCx to (faceCy - faceOrbit), // 0: Triangle
-            (faceCx + faceOrbit) to faceCy, // 1: Circle
-            faceCx to (faceCy + faceOrbit), // 2: Cross
-            (faceCx - faceOrbit) to faceCy  // 3: Square
+            faceCx to (faceCy - faceOrbit),
+            (faceCx + faceOrbit) to faceCy,
+            faceCx to (faceCy + faceOrbit),
+            (faceCx - faceOrbit) to faceCy
         )
         var bestIdx = -1
         var bestDist = Float.MAX_VALUE
@@ -1390,7 +1774,6 @@ class DualSenseControllerView @JvmOverloads constructor(
         if (dist < dpadRadius * 0.16f) return ControllerState.DPAD_NEUTRAL
 
         var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-        // Convert so 0° = North (Up), clockwise
         deg = (deg + 90f + 360f) % 360f
         return (((deg + 22.5f) / 45f).toInt()) % 8
     }
@@ -1398,10 +1781,14 @@ class DualSenseControllerView @JvmOverloads constructor(
     private fun updateStickFromTouch(isLeft: Boolean, x: Float, y: Float) {
         val cx = if (isLeft) leftStickCx else rightStickCx
         val cy = if (isLeft) leftStickCy else rightStickCy
+        val groupScale = layoutConfig.get(
+            if (isLeft) ControlGroupId.LEFT_STICK else ControlGroupId.RIGHT_STICK
+        ).scale
+        val travel = (min(viewW, viewH) * 0.145f * groupScale) * 0.64f
         val dx = x - cx
         val dy = y - cy
         val dist = hypot(dx, dy)
-        val rawMag = (dist / stickMaxTravel).coerceIn(0f, 1f)
+        val rawMag = (dist / travel).coerceIn(0f, 1f)
         val deadzone = settings.stickDeadzone.coerceIn(0f, 0.25f)
 
         val mappedX: Float
@@ -1412,8 +1799,8 @@ class DualSenseControllerView @JvmOverloads constructor(
         if (rawMag <= deadzone || dist < 0.001f) {
             mappedX = 0f
             mappedY = 0f
-            visX = (dx / stickMaxTravel).coerceIn(-1f, 1f)
-            visY = (dy / stickMaxTravel).coerceIn(-1f, 1f)
+            visX = (dx / travel).coerceIn(-1f, 1f)
+            visY = (dy / travel).coerceIn(-1f, 1f)
         } else {
             val normX = dx / dist
             val normY = dy / dist
@@ -1458,7 +1845,6 @@ class DualSenseControllerView @JvmOverloads constructor(
         val value = if (!settings.analogSlideTriggers) {
             1f
         } else {
-            // Pulling downward increases analog depth; tapping bottom pulls 100%
             ((y - rect.top) / rect.height()).coerceIn(0.25f, 1f)
         }
 

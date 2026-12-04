@@ -11,6 +11,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,11 +27,17 @@ import com.dualsense.virtualcontroller.bluetooth.ConnectionState
 import com.dualsense.virtualcontroller.bluetooth.HidGamepadManager
 import com.dualsense.virtualcontroller.bluetooth.RfcommBridgeClient
 import com.dualsense.virtualcontroller.haptics.HapticEngine
+import com.dualsense.virtualcontroller.model.ButtonMapping
 import com.dualsense.virtualcontroller.model.ControllerSettings
 import com.dualsense.virtualcontroller.model.ControllerState
+import com.dualsense.virtualcontroller.model.DualSenseTheme
 import com.dualsense.virtualcontroller.model.FeedbackPacket
+import com.dualsense.virtualcontroller.model.GyroMode
+import com.dualsense.virtualcontroller.model.LayoutConfig
+import com.dualsense.virtualcontroller.sensors.GyroController
 import com.dualsense.virtualcontroller.ui.ConnectionDialog
 import com.dualsense.virtualcontroller.ui.DualSenseControllerView
+import com.dualsense.virtualcontroller.ui.RemapDialog
 import com.dualsense.virtualcontroller.ui.SettingsDialog
 
 class MainActivity : AppCompatActivity(),
@@ -50,10 +57,18 @@ class MainActivity : AppCompatActivity(),
         private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
         private const val KEY_STICK_CURVE = "stick_curve"
         private const val KEY_STICK_DEADZONE = "stick_deadzone"
+        private const val KEY_THEME = "theme"
+        private const val KEY_GYRO_ENABLED = "gyro_enabled"
+        private const val KEY_GYRO_MODE = "gyro_mode"
+        private const val KEY_GYRO_SENS = "gyro_sens"
+        private const val KEY_GYRO_INVERT_Y = "gyro_invert_y"
+        private const val KEY_LAYOUT_CONFIG = "layout_config"
+        private const val KEY_BUTTON_MAPPING = "button_mapping"
     }
 
     private lateinit var controllerView: DualSenseControllerView
     private lateinit var hapticEngine: HapticEngine
+    private lateinit var gyroController: GyroController
 
     private var bluetoothAdapter: BluetoothAdapter? = null
     private lateinit var rfcommClient: RfcommBridgeClient
@@ -64,6 +79,16 @@ class MainActivity : AppCompatActivity(),
     private var connectionState: ConnectionState = ConnectionState.DISCONNECTED
     private var lastDeviceAddress: String? = null
     private var pendingDialogOpen = false
+
+    private var buttonMapping: ButtonMapping = ButtonMapping()
+    private val latestTouchState = ControllerState()
+    private val mappedOutputState = ControllerState()
+
+    @Volatile
+    private var gyroX = 0f
+
+    @Volatile
+    private var gyroY = 0f
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -96,7 +121,6 @@ class MainActivity : AppCompatActivity(),
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Force landscape mode at all times ("celular deitado")
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveFullscreen()
@@ -107,6 +131,16 @@ class MainActivity : AppCompatActivity(),
         hapticEngine = HapticEngine(this)
         rfcommClient = RfcommBridgeClient(bluetoothAdapter, this)
         hidManager = HidGamepadManager(this, bluetoothAdapter, this)
+
+        gyroController = GyroController(
+            context = this,
+            rotationProvider = { getDisplayRotationSafe() },
+            onGyroOutput = { gx, gy ->
+                gyroX = gx
+                gyroY = gy
+                dispatchCombinedState()
+            }
+        )
 
         controllerView = DualSenseControllerView(this).apply {
             listener = this@MainActivity
@@ -120,6 +154,15 @@ class MainActivity : AppCompatActivity(),
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun getDisplayRotationSafe(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: Surface.ROTATION_90
+        } else {
+            windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_90
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -127,14 +170,25 @@ class MainActivity : AppCompatActivity(),
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (hapticEngine.settings.gyroEnabled && gyroController.isAvailable) {
+            gyroController.start()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        gyroController.stop()
+        gyroX = 0f
+        gyroY = 0f
         controllerView.resetAllInputs()
         hapticEngine.stopRumble()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        gyroController.stop()
         rfcommClient.disconnect()
         hidManager.release()
         hapticEngine.stopRumble()
@@ -149,7 +203,40 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onControllerStateChanged(state: ControllerState) {
-        activeTransport?.sendState(state)
+        synchronized(latestTouchState) {
+            latestTouchState.copyFrom(state)
+        }
+        dispatchCombinedState()
+    }
+
+    private fun dispatchCombinedState() {
+        val transport = activeTransport ?: return
+        val settings = hapticEngine.settings
+        synchronized(latestTouchState) {
+            buttonMapping.applyTo(latestTouchState, mappedOutputState)
+        }
+
+        if (settings.gyroEnabled && gyroController.isAvailable) {
+            val gx = gyroX
+            val gy = gyroY
+            when (settings.gyroMode) {
+                GyroMode.RIGHT_STICK_ALWAYS -> {
+                    mappedOutputState.rx = (mappedOutputState.rx + gx).coerceIn(-1f, 1f)
+                    mappedOutputState.ry = (mappedOutputState.ry + gy).coerceIn(-1f, 1f)
+                }
+                GyroMode.RIGHT_STICK_ON_L2 -> {
+                    if (mappedOutputState.l2 > 0.20f) {
+                        mappedOutputState.rx = (mappedOutputState.rx + gx).coerceIn(-1f, 1f)
+                        mappedOutputState.ry = (mappedOutputState.ry + gy).coerceIn(-1f, 1f)
+                    }
+                }
+                GyroMode.LEFT_STICK_STEERING -> {
+                    mappedOutputState.lx = (mappedOutputState.lx + gx).coerceIn(-1f, 1f)
+                }
+            }
+        }
+
+        transport.sendState(mappedOutputState)
     }
 
     override fun onBluetoothButtonClicked() {
@@ -177,10 +264,53 @@ class MainActivity : AppCompatActivity(),
         SettingsDialog.show(
             context = this,
             current = hapticEngine.settings,
+            gyroAvailable = gyroController.isAvailable,
             onTestHaptics = { hapticEngine.playDualSenseDemo() },
+            onEditLayout = {
+                controllerView.isEditMode = true
+                Toast.makeText(
+                    this,
+                    "Arraste os botões na tela, ajuste o tamanho e toque em Salvar.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onOpenRemap = { onRemapRequested() },
             onSaved = { updated ->
                 applySettings(updated)
                 saveSettings(updated)
+            }
+        )
+    }
+
+    override fun onEditLayoutClicked() {
+        val next = !controllerView.isEditMode
+        controllerView.isEditMode = next
+        if (next) {
+            Toast.makeText(
+                this,
+                "Modo Edição: arraste qualquer controle e use − / + para redimensionar.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    override fun onLayoutSaved(config: LayoutConfig) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_LAYOUT_CONFIG, config.serialize())
+            .apply()
+        Toast.makeText(this, "Layout salvo!", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onRemapRequested() {
+        RemapDialog.show(
+            context = this,
+            currentMapping = buttonMapping,
+            onSaved = { updated ->
+                buttonMapping = updated
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_BUTTON_MAPPING, updated.serialize())
+                    .apply()
+                Toast.makeText(this, "Mapeamento salvo!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -192,9 +322,7 @@ class MainActivity : AppCompatActivity(),
             currentMode = connectionMode,
             connectionState = connectionState,
             lastDeviceAddress = lastDeviceAddress,
-            onConnectRequested = { mode, device ->
-                connectToDevice(mode, device)
-            },
+            onConnectRequested = { mode, device -> connectToDevice(mode, device) },
             onDisconnectRequested = {
                 activeTransport?.disconnect()
                 hapticEngine.stopRumble()
@@ -242,9 +370,7 @@ class MainActivity : AppCompatActivity(),
         }
     }
 
-    override fun onLog(message: String) {
-        // Optional hook for diagnostics
-    }
+    override fun onLog(message: String) = Unit
 
     private fun hasBluetoothPermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -271,6 +397,15 @@ class MainActivity : AppCompatActivity(),
     private fun applySettings(settings: ControllerSettings) {
         hapticEngine.settings = settings
         controllerView.settings = settings
+        gyroController.sensitivity = settings.gyroSensitivity
+        gyroController.invertY = settings.gyroInvertY
+        if (settings.gyroEnabled && gyroController.isAvailable) {
+            gyroController.start()
+        } else {
+            gyroController.stop()
+            gyroX = 0f
+            gyroY = 0f
+        }
     }
 
     private fun loadPreferences() {
@@ -279,6 +414,17 @@ class MainActivity : AppCompatActivity(),
         connectionMode = runCatching { ConnectionMode.valueOf(modeName ?: "") }
             .getOrDefault(ConnectionMode.PC_BRIDGE_STEAM)
         lastDeviceAddress = prefs.getString(KEY_LAST_DEVICE, null)
+
+        val themeName = prefs.getString(KEY_THEME, DualSenseTheme.CLASSIC_WHITE.name)
+        val theme = runCatching { DualSenseTheme.valueOf(themeName ?: "") }
+            .getOrDefault(DualSenseTheme.CLASSIC_WHITE)
+
+        val gyroModeName = prefs.getString(KEY_GYRO_MODE, GyroMode.RIGHT_STICK_ON_L2.name)
+        val gyroMode = runCatching { GyroMode.valueOf(gyroModeName ?: "") }
+            .getOrDefault(GyroMode.RIGHT_STICK_ON_L2)
+
+        controllerView.layoutConfig = LayoutConfig.deserialize(prefs.getString(KEY_LAYOUT_CONFIG, null))
+        buttonMapping = ButtonMapping.deserialize(prefs.getString(KEY_BUTTON_MAPPING, null))
 
         val loaded = ControllerSettings(
             tactileHapticsEnabled = prefs.getBoolean(KEY_TACTILE, true),
@@ -289,7 +435,12 @@ class MainActivity : AppCompatActivity(),
             doubleTapL3R3 = prefs.getBoolean(KEY_DOUBLE_TAP_L3R3, true),
             hapticStrength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.85f),
             stickCurveExponent = prefs.getFloat(KEY_STICK_CURVE, 1.45f),
-            stickDeadzone = prefs.getFloat(KEY_STICK_DEADZONE, 0.06f)
+            stickDeadzone = prefs.getFloat(KEY_STICK_DEADZONE, 0.06f),
+            theme = theme,
+            gyroEnabled = prefs.getBoolean(KEY_GYRO_ENABLED, false),
+            gyroMode = gyroMode,
+            gyroSensitivity = prefs.getFloat(KEY_GYRO_SENS, 1.4f),
+            gyroInvertY = prefs.getBoolean(KEY_GYRO_INVERT_Y, false)
         )
         applySettings(loaded)
     }
@@ -311,6 +462,11 @@ class MainActivity : AppCompatActivity(),
             .putFloat(KEY_HAPTIC_STRENGTH, s.hapticStrength)
             .putFloat(KEY_STICK_CURVE, s.stickCurveExponent)
             .putFloat(KEY_STICK_DEADZONE, s.stickDeadzone)
+            .putString(KEY_THEME, s.theme.name)
+            .putBoolean(KEY_GYRO_ENABLED, s.gyroEnabled)
+            .putString(KEY_GYRO_MODE, s.gyroMode.name)
+            .putFloat(KEY_GYRO_SENS, s.gyroSensitivity)
+            .putBoolean(KEY_GYRO_INVERT_Y, s.gyroInvertY)
             .apply()
     }
 }

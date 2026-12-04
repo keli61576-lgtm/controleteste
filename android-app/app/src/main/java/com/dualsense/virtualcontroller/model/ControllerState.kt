@@ -211,6 +211,12 @@ data class FeedbackPacket(
     }
 }
 
+enum class GyroMode(val label: String) {
+    RIGHT_STICK_ALWAYS("Mira (Analógico Dir. Sempre)"),
+    RIGHT_STICK_ON_L2("Mira Precisa (Só segurando L2)"),
+    LEFT_STICK_STEERING("Volante (Analógico Esq.)")
+}
+
 data class ControllerSettings(
     val tactileHapticsEnabled: Boolean = true,
     val gameRumbleEnabled: Boolean = true,
@@ -220,5 +226,10 @@ data class ControllerSettings(
     val doubleTapL3R3: Boolean = true,
     val hapticStrength: Float = 0.85f,
     val stickCurveExponent: Float = 1.45f,
-    val stickDeadzone: Float = 0.06f
+    val stickDeadzone: Float = 0.06f,
+    val theme: DualSenseTheme = DualSenseTheme.CLASSIC_WHITE,
+    val gyroEnabled: Boolean = false,
+    val gyroMode: GyroMode = GyroMode.RIGHT_STICK_ON_L2,
+    val gyroSensitivity: Float = 1.4f,
+    val gyroInvertY: Boolean = false
 )

@@ -6,21 +6,19 @@ import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import com.dualsense.virtualcontroller.R
 import com.dualsense.virtualcontroller.bluetooth.ConnectionMode
 import com.dualsense.virtualcontroller.bluetooth.ConnectionState
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 object ConnectionDialog {
 
@@ -40,34 +38,64 @@ object ConnectionDialog {
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(12))
-            setBackgroundColor(Color.parseColor("#141923"))
+            setPadding(dp(2), dp(2), dp(2), dp(4))
         }
+
+        // Status banner at top so user always sees full connection info
+        val statusText = when (connectionState) {
+            ConnectionState.CONNECTED -> "Status: Conectado ao PC"
+            ConnectionState.CONNECTING -> "Status: Conectando..."
+            ConnectionState.HID_READY -> "Status: Bluetooth HID pronto"
+            ConnectionState.ERROR -> "Status: Erro ao conectar (abra o DualSensePCBridge.exe no PC)"
+            ConnectionState.DISCONNECTED -> "Status: Desconectado"
+        }
+        val statusBanner = TextView(context).apply {
+            text = statusText
+            setTextColor(
+                when (connectionState) {
+                    ConnectionState.CONNECTED -> Color.parseColor("#2ECC71")
+                    ConnectionState.ERROR -> Color.parseColor("#FF6B7A")
+                    ConnectionState.CONNECTING -> Color.parseColor("#F5A623")
+                    else -> Color.parseColor("#9FB0CA")
+                }
+            )
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1B2230"))
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        root.addView(statusBanner)
 
         val modeTitle = TextView(context).apply {
             text = "Modo de Conexão com a Steam"
             setTextColor(Color.parseColor("#F3F5FA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(0, 0, 0, dp(6))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(4))
         }
         root.addView(modeTitle)
 
         var selectedMode = currentMode
         val modeDesc = TextView(context).apply {
-            setTextColor(Color.parseColor("#9AA5BA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(0, dp(4), 0, dp(10))
+            setTextColor(Color.parseColor("#A5B2C9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(4), dp(2), dp(4), dp(8))
         }
 
         val radioBridge = RadioButton(context).apply {
             id = 1001
             text = context.getString(R.string.mode_steam_bridge)
             setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         val radioHid = RadioButton(context).apply {
             id = 1002
             text = context.getString(R.string.mode_direct_hid)
             setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
 
         fun updateDesc() {
@@ -101,7 +129,8 @@ object ConnectionDialog {
             text = context.getString(R.string.paired_devices_title)
             setTextColor(Color.parseColor("#F3F5FA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, dp(4), 0, dp(6))
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(0, dp(2), 0, dp(6))
         }
         root.addView(devicesTitle)
 
@@ -114,16 +143,21 @@ object ConnectionDialog {
         var selectedDevice: BluetoothDevice? = pairedDevices.firstOrNull { it.address == lastDeviceAddress }
             ?: pairedDevices.firstOrNull()
 
-        val deviceContainer = LinearLayout(context).apply {
+        val deviceBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1A2130"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
         }
 
         if (pairedDevices.isEmpty()) {
-            deviceContainer.addView(TextView(context).apply {
+            deviceBox.addView(TextView(context).apply {
                 text = context.getString(R.string.no_paired_devices)
                 setTextColor(Color.parseColor("#F5A623"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, dp(4), 0, dp(8))
+                setPadding(dp(2), dp(4), dp(2), dp(4))
             })
         } else {
             val deviceGroup = RadioGroup(context).apply {
@@ -135,6 +169,7 @@ object ConnectionDialog {
                     val name = device.name ?: "Dispositivo Bluetooth"
                     text = "$name (${device.address})"
                     setTextColor(Color.parseColor("#E6ECF7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     setPadding(dp(4), dp(4), dp(4), dp(4))
                 }
                 deviceGroup.addView(rb)
@@ -148,58 +183,53 @@ object ConnectionDialog {
                     selectedDevice = pairedDevices[index]
                 }
             }
-            deviceContainer.addView(deviceGroup)
+            deviceBox.addView(deviceGroup)
         }
-
-        val scroll = ScrollView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(135)
-            )
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A2130"))
-                cornerRadius = dp(10).toFloat()
-            }
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            addView(deviceContainer)
-        }
-        root.addView(scroll)
-
-        val btnRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(12), 0, 0)
-        }
+        root.addView(deviceBox)
 
         val btSettingsBtn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = context.getString(R.string.btn_open_bt_settings)
             setTextColor(Color.parseColor("#9CCBFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setOnClickListener {
                 context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
         }
-        btnRow.addView(btSettingsBtn)
-        root.addView(btnRow)
+        val btBtnParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(8)
+        }
+        root.addView(btSettingsBtn, btBtnParams)
 
-        val dialogBuilder = MaterialAlertDialogBuilder(context)
-            .setTitle(context.getString(R.string.conn_dialog_title))
-            .setView(root)
-            .setNegativeButton(context.getString(R.string.btn_close), null)
-
+        val actions = mutableListOf<LandscapeDialogHelper.ActionButton>()
+        actions += LandscapeDialogHelper.ActionButton(
+            text = context.getString(R.string.btn_close),
+            isPrimary = false
+        )
         if (connectionState == ConnectionState.CONNECTED || connectionState == ConnectionState.CONNECTING) {
-            dialogBuilder.setNeutralButton(context.getString(R.string.btn_disconnect)) { _, _ ->
-                onDisconnectRequested()
-            }
+            actions += LandscapeDialogHelper.ActionButton(
+                text = context.getString(R.string.btn_disconnect),
+                isDestructive = true,
+                onClick = onDisconnectRequested
+            )
         }
-
         if (selectedDevice != null) {
-            dialogBuilder.setPositiveButton(context.getString(R.string.btn_connect)) { _, _ ->
-                selectedDevice?.let { dev ->
-                    onConnectRequested(selectedMode, dev)
+            actions += LandscapeDialogHelper.ActionButton(
+                text = context.getString(R.string.btn_connect),
+                isPrimary = true,
+                onClick = {
+                    selectedDevice?.let { dev -> onConnectRequested(selectedMode, dev) }
                 }
-            }
+            )
         }
 
-        dialogBuilder.show()
+        LandscapeDialogHelper.show(
+            context = context,
+            title = context.getString(R.string.conn_dialog_title),
+            bodyView = root,
+            actions = actions
+        )
     }
 }
