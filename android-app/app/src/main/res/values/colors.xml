@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ps_bg_dark">#0D1017</color>
+    <color name="ps_surface_dark">#161B26</color>
+    <color name="ps_surface_elevated">#1E2534</color>
+    <color name="ps_blue">#0078FF</color>
+    <color name="ps_blue_glow">#4DA6FF</color>
+    <color name="ps_white_pearl">#F4F6FA</color>
+    <color name="ps_text_primary">#F3F5FA</color>
+    <color name="ps_text_secondary">#9AA5BA</color>
+    <color name="ps_green">#2ECC71</color>
+    <color name="ps_amber">#F5A623</color>
+    <color name="ps_red">#FF4757</color>
+    <color name="ic_launcher_bg">#11141C</color>
+</resources>

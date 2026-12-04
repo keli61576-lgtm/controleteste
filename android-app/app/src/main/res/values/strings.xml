@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DualSense Virtual</string>
+    <string name="status_disconnected">Desconectado</string>
+    <string name="status_connecting">Conectando...</string>
+    <string name="status_connected">Conectado</string>
+    <string name="status_hid_ready">HID Pronto</string>
+    <string name="status_error">Erro de Conexão</string>
+
+    <string name="conn_dialog_title">Conexão Bluetooth DualSense</string>
+    <string name="mode_steam_bridge">Modo Steam PlayStation (Recomendado)</string>
+    <string name="mode_steam_bridge_desc">Conecta ao DualSensePCBridge no Windows. A Steam reconhece como controle PlayStation real com vibração nos jogos e luz RGB.</string>
+    <string name="mode_direct_hid">Modo Bluetooth HID Direto (Sem app no PC)</string>
+    <string name="mode_direct_hid_desc">Emula um gamepad Bluetooth padrão diretamente para o Windows/Steam. Não precisa de programa no PC.</string>
+    <string name="paired_devices_title">Dispositivos Pareados (Selecione seu PC)</string>
+    <string name="no_paired_devices">Nenhum dispositivo pareado encontrado. Pareie o celular com o Windows primeiro nas configurações de Bluetooth.</string>
+    <string name="btn_open_bt_settings">Abrir Config. Bluetooth</string>
+    <string name="btn_connect">Conectar</string>
+    <string name="btn_disconnect">Desconectar</string>
+    <string name="btn_close">Fechar</string>
+
+    <string name="settings_dialog_title">Ajustes DualSense e Vibração</string>
+    <string name="setting_tactile_haptics">Vibração Tátil nos Botões (PS5)</string>
+    <string name="setting_game_rumble">Vibração Real dos Jogos (Rumble)</string>
+    <string name="setting_adaptive_triggers">Gatilhos Adaptáveis Simulados (L2/R2)</string>
+    <string name="setting_analog_slide">Deslizar para Dosar Gatilhos L2/R2</string>
+    <string name="setting_dedicated_l3_r3">Mostrar Botões L3 / R3 Dedicados</string>
+    <string name="setting_double_tap_l3_r3">Toque Duplo no Analógico = L3 / R3</string>
+    <string name="setting_haptic_strength">Intensidade da Vibração Tátil</string>
+    <string name="setting_stick_curve">Suavidade / Curva dos Analógicos</string>
+    <string name="setting_stick_deadzone">Zona Morta dos Analógicos</string>
+    <string name="btn_test_haptics">Testar Vibração PS5</string>
+    <string name="permission_bt_required">Permissão de Bluetooth necessária para conectar ao seu PC.</string>
+    <string name="bt_disabled_msg">Ative o Bluetooth no celular para continuar.</string>
+</resources>

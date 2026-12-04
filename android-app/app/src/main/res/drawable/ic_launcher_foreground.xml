@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- DualSense Pearl White Body Silhouette -->
+    <path
+        android:fillColor="#F4F6FA"
+        android:pathData="M24,42 C24,33 31,29 38,29 L70,29 C77,29 84,33 84,42 L88,69 C89,75 84,80 79,79 C75,78 72,72 68,66 L40,66 C36,72 33,78 29,79 C24,80 19,75 20,69 Z" />
+    <!-- Lower Charcoal Center Bridge -->
+    <path
+        android:fillColor="#1B1E26"
+        android:pathData="M34,47 L74,47 L71,66 L37,66 Z" />
+    <!-- Touchpad -->
+    <path
+        android:fillColor="#E9EDF5"
+        android:pathData="M40,29 L68,29 L66,46 L42,46 Z" />
+    <!-- Glowing PS5 Blue Lightbar Strips -->
+    <path
+        android:fillColor="#0078FF"
+        android:pathData="M39.5,29 L41.5,29 L43,46 L41,46 Z" />
+    <path
+        android:fillColor="#0078FF"
+        android:pathData="M66.5,29 L68.5,29 L67,46 L65,46 Z" />
+    <!-- Left & Right Analog Sticks -->
+    <path
+        android:fillColor="#2D323E"
+        android:pathData="M43,56 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <path
+        android:fillColor="#2D323E"
+        android:pathData="M65,56 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- L1/R1 Shoulders -->
+    <path
+        android:fillColor="#1B1E26"
+        android:pathData="M27,28 L37,26 L38,29 L26,31 Z" />
+    <path
+        android:fillColor="#1B1E26"
+        android:pathData="M81,28 L71,26 L70,29 L82,31 Z" />
+</vector>

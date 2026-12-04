@@ -1,0 +1,19 @@
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/**/build/
+android-app/.idea/
+*.iml
+*.apk
+*.aab
+
+# .NET / Windows PC Bridge
+pc-bridge/bin/
+pc-bridge/obj/
+pc-bridge/.vs/
+dist/
+release-assets/
+
+# OS
+.DS_Store
+Thumbs.db

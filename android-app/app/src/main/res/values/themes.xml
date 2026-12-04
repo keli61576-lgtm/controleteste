@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DualSenseController" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/ps_blue</item>
+        <item name="colorOnPrimary">@color/ps_white_pearl</item>
+        <item name="colorSurface">@color/ps_surface_dark</item>
+        <item name="colorOnSurface">@color/ps_text_primary</item>
+        <item name="android:windowBackground">@color/ps_bg_dark</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>
