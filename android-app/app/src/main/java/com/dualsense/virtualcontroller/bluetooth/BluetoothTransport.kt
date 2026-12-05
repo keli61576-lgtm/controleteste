@@ -5,6 +5,7 @@ import com.dualsense.virtualcontroller.model.ControllerState
 import com.dualsense.virtualcontroller.model.FeedbackPacket
 
 enum class ConnectionMode {
+    WIFI_STREAM_PC,
     PC_BRIDGE_STEAM,
     DIRECT_HID
 }

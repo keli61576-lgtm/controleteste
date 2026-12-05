@@ -83,6 +83,18 @@ class DualSenseControllerView @JvmOverloads constructor(
             invalidate()
         }
 
+    var isStreamingOverlay: Boolean = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var streamFpsText: String = ""
+        set(value) {
+            field = value
+            postInvalidateOnAnimation()
+        }
+
     private val controllerState = ControllerState()
 
     // Connection & live RGB Lightbar feedback state
@@ -594,32 +606,41 @@ class DualSenseControllerView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
         val theme = settings.theme
 
-        // 1. Full-screen Edge-to-Edge DualSense Faceplate
-        canvas.drawRect(0f, 0f, w, h, faceplatePaint)
-        canvas.drawPath(shoulderContourPath, contourShadePaint)
+        if (!isStreamingOverlay) {
+            // 1. Full-screen Edge-to-Edge DualSense Faceplate
+            canvas.drawRect(0f, 0f, w, h, faceplatePaint)
+            canvas.drawPath(shoulderContourPath, contourShadePaint)
 
-        // Subtle ergonomic grip shading along lower corners
-        buttonFillPaint.shader = RadialGradient(
-            w * 0.08f, h * 0.95f, w * 0.35f,
-            Color.argb(36, 0, 0, 0),
-            Color.TRANSPARENT,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(0f, h * 0.55f, w * 0.45f, h, buttonFillPaint)
-        buttonFillPaint.shader = RadialGradient(
-            w * 0.92f, h * 0.95f, w * 0.35f,
-            Color.argb(36, 0, 0, 0),
-            Color.TRANSPARENT,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(w * 0.55f, h * 0.55f, w, h, buttonFillPaint)
-        buttonFillPaint.shader = null
+            // Subtle ergonomic grip shading along lower corners
+            buttonFillPaint.shader = RadialGradient(
+                w * 0.08f, h * 0.95f, w * 0.35f,
+                Color.argb(36, 0, 0, 0),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, h * 0.55f, w * 0.45f, h, buttonFillPaint)
+            buttonFillPaint.shader = RadialGradient(
+                w * 0.92f, h * 0.95f, w * 0.35f,
+                Color.argb(36, 0, 0, 0),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(w * 0.55f, h * 0.55f, w, h, buttonFillPaint)
+            buttonFillPaint.shader = null
 
-        // 2. Sculpted Lower Center Bridge
-        canvas.drawPath(blackBridgePath, blackBridgePaint)
-        shellRimPaint.strokeWidth = 2.2f
-        shellRimPaint.color = theme.bridgeRim
-        canvas.drawPath(blackBridgePath, shellRimPaint)
+            // 2. Sculpted Lower Center Bridge
+            canvas.drawPath(blackBridgePath, blackBridgePaint)
+            shellRimPaint.strokeWidth = 2.2f
+            shellRimPaint.color = theme.bridgeRim
+            canvas.drawPath(blackBridgePath, shellRimPaint)
+        }
+
+        val overlayLayerId = if (isStreamingOverlay) {
+            val alpha = (settings.overlayOpacity * 255f).roundToInt().coerceIn(38, 255)
+            canvas.saveLayerAlpha(0f, 0f, w, h, alpha)
+        } else {
+            -1
+        }
 
         // 3. Shoulder Triggers & Bumpers (L2/L1, R2/R1)
         drawTrigger(canvas, l2Rect, "L2", controllerState.l2, animL2, isLeft = true)
@@ -628,21 +649,20 @@ class DualSenseControllerView @JvmOverloads constructor(
         drawBumper(canvas, r1Rect, "R1", controllerState.r1, animR1)
 
         // 4. Touchpad + Dynamic Glowing Side Lightbars
-        canvas.save()
-        if (animTouchpad > 0.01f) {
-            val scale = 1f - animTouchpad * 0.02f
-            canvas.scale(scale, scale, touchpadRect.centerX(), touchpadRect.centerY())
+        if (!isStreamingOverlay || controllerState.touchpad) {
+            canvas.save()
+            if (animTouchpad > 0.01f) {
+                val scale = 1f - animTouchpad * 0.02f
+                canvas.scale(scale, scale, touchpadRect.centerX(), touchpadRect.centerY())
+            }
+            canvas.drawPath(touchpadPath, touchpadPaint)
+            shellRimPaint.strokeWidth = 2f
+            shellRimPaint.color = if (controllerState.touchpad) Color.parseColor("#0078FF") else theme.touchpadBorder
+            canvas.drawPath(touchpadPath, shellRimPaint)
+            canvas.restore()
         }
-        canvas.drawPath(touchpadPath, touchpadPaint)
-        shellRimPaint.strokeWidth = 2f
-        shellRimPaint.color = if (controllerState.touchpad) Color.parseColor("#0078FF") else theme.touchpadBorder
-        canvas.drawPath(touchpadPath, shellRimPaint)
-        canvas.restore()
 
         drawLightbars(canvas)
-
-        // 5. Status Bar & Icons inside upper Touchpad
-        drawTouchpadHeader(canvas)
 
         // 6. Create & Options Pill Buttons
         drawPillButton(canvas, createRect, controllerState.create, animCreate, isCreate = true)
@@ -655,7 +675,9 @@ class DualSenseControllerView @JvmOverloads constructor(
         drawFaceButtons(canvas)
 
         // 9. Speaker Grille, PS Home Button & Mic Mute Bar
-        drawSpeakerGrille(canvas)
+        if (!isStreamingOverlay) {
+            drawSpeakerGrille(canvas)
+        }
         drawPsButton(canvas)
         drawMicMuteBar(canvas)
 
@@ -670,6 +692,13 @@ class DualSenseControllerView @JvmOverloads constructor(
             drawL3R3Pill(canvas, l3Rect, "L3", controllerState.l3, animL3)
             drawL3R3Pill(canvas, r3Rect, "R3", controllerState.r3, animR3)
         }
+
+        if (overlayLayerId >= 0) {
+            canvas.restoreToCount(overlayLayerId)
+        }
+
+        // 5. Status Bar & Icons inside upper Touchpad (crisp & readable above video)
+        drawTouchpadHeader(canvas)
 
         // 11. Interactive Edit Mode Overlays + Floating Toolbar
         if (isEditMode) {
@@ -737,7 +766,8 @@ class DualSenseControllerView @JvmOverloads constructor(
         uiTextPaint.textAlign = Paint.Align.LEFT
         val maxTextWidth = editIconRect.left - (dotX + statusPillRect.height() * 0.42f)
         val prefix = if (settings.gyroEnabled && !isEditMode) "GYRO • " else ""
-        var display = if (isEditMode) "Editando Layout" else "$prefix$statusText"
+        val fpsPrefix = if (isStreamingOverlay && streamFpsText.isNotBlank() && !isEditMode) "$streamFpsText • " else ""
+        var display = if (isEditMode) "Editando Layout" else "$prefix$fpsPrefix$statusText"
         while (display.length > 5 && uiTextPaint.measureText(display) > maxTextWidth) {
             display = display.dropLast(4) + "..."
         }

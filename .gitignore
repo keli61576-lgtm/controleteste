@@ -17,3 +17,6 @@ release-assets/
 # OS
 .DS_Store
 Thumbs.db
+
+# Separate TV xCloud project repository
+controle para tv/

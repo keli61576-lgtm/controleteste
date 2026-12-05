@@ -35,7 +35,8 @@ object LandscapeDialogHelper {
         context: Context,
         title: String,
         bodyView: View,
-        actions: List<ActionButton>
+        actions: List<ActionButton>,
+        headerView: View? = null
     ): Dialog {
         val dm = context.resources.displayMetrics
         val density = dm.density
@@ -71,6 +72,19 @@ object LandscapeDialogHelper {
             setPadding(0, 0, 0, dp(8))
         }
         root.addView(titleView)
+
+        if (headerView != null) {
+            (headerView.parent as? ViewGroup)?.removeView(headerView)
+            root.addView(
+                headerView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            )
+        }
 
         val dividerTop = View(context).apply {
             setBackgroundColor(Color.parseColor("#263044"))

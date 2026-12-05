@@ -11,10 +11,19 @@ public sealed class MainForm : Form
 {
     private readonly VirtualGamepadService _gamepad;
     private readonly BluetoothServerService _bluetooth;
+    private readonly WifiControlServer _wifi;
+    private readonly VideoStreamService _video;
+    private readonly AudioStreamService _audio;
 
     private readonly Label _driverStatusLabel;
     private readonly Label _btStatusLabel;
+    private readonly Label _wifiStatusLabel;
+    private readonly Label _streamStatusLabel;
     private readonly Label _rateLabel;
+    private readonly ComboBox _cbResolution;
+    private readonly ComboBox _cbBitrate;
+    private readonly ComboBox _cbEncoder;
+    private readonly CheckBox _chkAudio;
     private readonly RadioButton _rbDualShock4;
     private readonly RadioButton _rbXbox360;
     private readonly Button _btnInstallViGEm;
@@ -31,9 +40,9 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "DualSense PC Bridge — Controle Virtual para Steam";
-        ClientSize = new Size(760, 500);
-        MinimumSize = new Size(700, 460);
+        Text = "DualSense PC Bridge — Controle + Tela & Som no Celular";
+        ClientSize = new Size(800, 625);
+        MinimumSize = new Size(740, 560);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(14, 17, 24);
         ForeColor = Color.FromArgb(242, 245, 250);
@@ -41,6 +50,9 @@ public sealed class MainForm : Form
 
         _gamepad = new VirtualGamepadService();
         _bluetooth = new BluetoothServerService(_gamepad);
+        _wifi = new WifiControlServer(_gamepad);
+        _video = new VideoStreamService();
+        _audio = new AudioStreamService();
 
         // Header panel
         var header = new Panel
@@ -60,7 +72,7 @@ public sealed class MainForm : Form
         };
         var subtitle = new Label
         {
-            Text = "Ponte Bluetooth para reconhecer seu celular como controle PlayStation / Xbox na Steam",
+            Text = "Controle PlayStation / Xbox + Streaming de Tela e Áudio do PC sem delay via Wi-Fi (NVENC)",
             Font = new Font("Segoe UI", 9.5f),
             ForeColor = Color.FromArgb(154, 165, 186),
             AutoSize = true,
@@ -74,39 +86,47 @@ public sealed class MainForm : Form
         {
             Text = "Status do Sistema",
             ForeColor = Color.FromArgb(170, 185, 210),
-            Location = new Point(18, 86),
-            Size = new Size(724, 112),
+            Location = new Point(18, 84),
+            Size = new Size(764, 118),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
 
         _driverStatusLabel = new Label
         {
             Text = "Inicializando driver...",
-            Location = new Point(14, 24),
-            Size = new Size(504, 24),
+            Location = new Point(14, 22),
+            Size = new Size(544, 22),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+        };
+        _wifiStatusLabel = new Label
+        {
+            Text = $"Wi-Fi IP: {NetworkHelper.GetLocalIpv4Address()} • Aguardando celular...",
+            Location = new Point(14, 46),
+            Size = new Size(544, 20),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            ForeColor = Color.FromArgb(120, 215, 255)
         };
         _btStatusLabel = new Label
         {
             Text = "Bluetooth aguardando...",
-            Location = new Point(14, 52),
-            Size = new Size(504, 22),
+            Location = new Point(14, 68),
+            Size = new Size(544, 20),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            ForeColor = Color.FromArgb(190, 204, 226)
+            ForeColor = Color.FromArgb(180, 194, 216)
         };
         _rateLabel = new Label
         {
             Text = "Pacotes: 0 Hz",
-            Location = new Point(14, 78),
-            Size = new Size(300, 20),
+            Location = new Point(14, 91),
+            Size = new Size(340, 20),
             ForeColor = Color.FromArgb(140, 156, 180)
         };
 
         _btnInstallViGEm = new Button
         {
             Text = "Baixar Driver ViGEmBus (GitHub)",
-            Location = new Point(528, 22),
+            Location = new Point(568, 22),
             Size = new Size(182, 34),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(0, 120, 255),
@@ -118,8 +138,8 @@ public sealed class MainForm : Form
 
         _btnRestartBt = new Button
         {
-            Text = "Reiniciar Bluetooth",
-            Location = new Point(528, 64),
+            Text = "Reiniciar Wi-Fi / BT",
+            Location = new Point(568, 64),
             Size = new Size(182, 32),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(37, 45, 62),
@@ -127,28 +147,124 @@ public sealed class MainForm : Form
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         _btnRestartBt.FlatAppearance.BorderColor = Color.FromArgb(65, 78, 104);
-        _btnRestartBt.Click += (_, _) => _bluetooth.Start();
+        _btnRestartBt.Click += (_, _) =>
+        {
+            _wifi.Start();
+            _video.Start();
+            _audio.Start();
+            _bluetooth.Start();
+        };
 
         statusGroup.Controls.Add(_driverStatusLabel);
+        statusGroup.Controls.Add(_wifiStatusLabel);
         statusGroup.Controls.Add(_btStatusLabel);
         statusGroup.Controls.Add(_rateLabel);
         statusGroup.Controls.Add(_btnInstallViGEm);
         statusGroup.Controls.Add(_btnRestartBt);
+
+        // Streaming Video & Audio card
+        var streamGroup = new GroupBox
+        {
+            Text = $"Streaming de Tela + Som para o Celular (IP do PC no Wi-Fi: {NetworkHelper.GetLocalIpv4Address()})",
+            ForeColor = Color.FromArgb(120, 225, 165),
+            Location = new Point(18, 208),
+            Size = new Size(764, 96),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+
+        var lblRes = new Label { Text = "Tela:", Location = new Point(14, 28), AutoSize = true, ForeColor = Color.FromArgb(200, 210, 230) };
+        _cbResolution = new ComboBox
+        {
+            Location = new Point(52, 24),
+            Width = 175,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(26, 33, 48),
+            ForeColor = Color.White
+        };
+        _cbResolution.Items.AddRange(new object[]
+        {
+            "720p 60 FPS (Recomendado)",
+            "1080p 60 FPS (Full HD)",
+            "720p 30 FPS (Economia)"
+        });
+        _cbResolution.SelectedIndex = 0;
+
+        var lblBit = new Label { Text = "Taxa:", Location = new Point(236, 28), AutoSize = true, ForeColor = Color.FromArgb(200, 210, 230) };
+        _cbBitrate = new ComboBox
+        {
+            Location = new Point(276, 24),
+            Width = 90,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(26, 33, 48),
+            ForeColor = Color.White
+        };
+        _cbBitrate.Items.AddRange(new object[] { "6 Mbps", "10 Mbps", "16 Mbps", "24 Mbps" });
+        _cbBitrate.SelectedIndex = 1;
+
+        var lblEnc = new Label { Text = "Placa:", Location = new Point(376, 28), AutoSize = true, ForeColor = Color.FromArgb(200, 210, 230) };
+        _cbEncoder = new ComboBox
+        {
+            Location = new Point(422, 24),
+            Width = 165,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Color.FromArgb(26, 33, 48),
+            ForeColor = Color.White
+        };
+        _cbEncoder.Items.AddRange(new object[]
+        {
+            "Auto (NVIDIA NVENC)",
+            "NVIDIA NVENC",
+            "Windows GPU (MF)",
+            "CPU (x264)"
+        });
+        _cbEncoder.SelectedIndex = 0;
+
+        _chkAudio = new CheckBox
+        {
+            Text = "Enviar Som (WASAPI)",
+            Location = new Point(598, 26),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = Color.White
+        };
+
+        _streamStatusLabel = new Label
+        {
+            Text = "Vídeo & Som aguardando celular...",
+            Location = new Point(14, 62),
+            Size = new Size(734, 22),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            ForeColor = Color.FromArgb(165, 220, 190)
+        };
+
+        _cbResolution.SelectedIndexChanged += (_, _) => ApplyStreamConfig();
+        _cbBitrate.SelectedIndexChanged += (_, _) => ApplyStreamConfig();
+        _cbEncoder.SelectedIndexChanged += (_, _) => ApplyStreamConfig();
+        _chkAudio.CheckedChanged += (_, _) => _audio.Enabled = _chkAudio.Checked;
+
+        streamGroup.Controls.Add(lblRes);
+        streamGroup.Controls.Add(_cbResolution);
+        streamGroup.Controls.Add(lblBit);
+        streamGroup.Controls.Add(_cbBitrate);
+        streamGroup.Controls.Add(lblEnc);
+        streamGroup.Controls.Add(_cbEncoder);
+        streamGroup.Controls.Add(_chkAudio);
+        streamGroup.Controls.Add(_streamStatusLabel);
 
         // Controller Mode group
         var modeGroup = new GroupBox
         {
             Text = "Tipo de Controle Reconhecido pelo Windows / Steam",
             ForeColor = Color.FromArgb(170, 185, 210),
-            Location = new Point(18, 206),
-            Size = new Size(724, 64),
+            Location = new Point(18, 310),
+            Size = new Size(764, 62),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
 
         _rbDualShock4 = new RadioButton
         {
             Text = "PlayStation DualShock 4 (Steam — botões △ ○ ✕ □ + Lightbar + Vibração)",
-            Location = new Point(16, 26),
+            Location = new Point(16, 25),
             AutoSize = true,
             Checked = true,
             ForeColor = Color.White
@@ -156,7 +272,7 @@ public sealed class MainForm : Form
         _rbXbox360 = new RadioButton
         {
             Text = "Xbox 360 (XInput)",
-            Location = new Point(510, 26),
+            Location = new Point(525, 25),
             AutoSize = true,
             ForeColor = Color.White
         };
@@ -173,7 +289,7 @@ public sealed class MainForm : Form
         _btnTestRumble = new Button
         {
             Text = "Testar Vibração",
-            Location = new Point(602, 21),
+            Location = new Point(642, 20),
             Size = new Size(110, 30),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(34, 43, 60),
@@ -181,7 +297,11 @@ public sealed class MainForm : Form
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         _btnTestRumble.FlatAppearance.BorderColor = Color.FromArgb(0, 120, 255);
-        _btnTestRumble.Click += async (_, _) => await _bluetooth.SendTestRumbleAsync();
+        _btnTestRumble.Click += async (_, _) =>
+        {
+            await _wifi.SendTestRumbleAsync();
+            await _bluetooth.SendTestRumbleAsync();
+        };
 
         modeGroup.Controls.Add(_rbDualShock4);
         modeGroup.Controls.Add(_rbXbox360);
@@ -190,13 +310,14 @@ public sealed class MainForm : Form
         // Live telemetry canvas
         _telemetryPanel = new TelemetryPanel
         {
-            Location = new Point(18, 280),
-            Size = new Size(724, 204),
+            Location = new Point(18, 380),
+            Size = new Size(764, 228),
             Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
 
         Controls.Add(header);
         Controls.Add(statusGroup);
+        Controls.Add(streamGroup);
         Controls.Add(modeGroup);
         Controls.Add(_telemetryPanel);
 
@@ -205,21 +326,49 @@ public sealed class MainForm : Form
             _btStatusLabel.Text = msg;
             _btStatusLabel.ForeColor = _bluetooth.IsClientConnected
                 ? Color.FromArgb(46, 204, 113)
-                : Color.FromArgb(190, 204, 226);
+                : Color.FromArgb(180, 194, 216);
         });
 
-        _bluetooth.PacketReceived += pkt =>
+        _wifi.StatusChanged += msg => BeginInvoke(() =>
+        {
+            _wifiStatusLabel.Text = msg;
+            _wifiStatusLabel.ForeColor = _wifi.IsClientConnected
+                ? Color.FromArgb(46, 204, 113)
+                : Color.FromArgb(120, 215, 255);
+        });
+
+        _video.StatusChanged += msg => BeginInvoke(() =>
+        {
+            _streamStatusLabel.Text = msg;
+            _streamStatusLabel.ForeColor = _video.IsStreaming
+                ? Color.FromArgb(46, 204, 113)
+                : Color.FromArgb(165, 220, 190);
+        });
+
+        _audio.StatusChanged += msg => BeginInvoke(() =>
+        {
+            if (!_video.IsStreaming)
+            {
+                _streamStatusLabel.Text = msg;
+            }
+        });
+
+        Action<ControllerPacket> onPacket = pkt =>
         {
             _latestPacket = pkt;
             System.Threading.Interlocked.Increment(ref _packetCount);
         };
+        _bluetooth.PacketReceived += onPacket;
+        _wifi.PacketReceived += onPacket;
 
-        _bluetooth.FeedbackSent += (large, small, r, g, b) =>
+        Action<byte, byte, byte, byte, byte> onFeedback = (large, small, r, g, b) =>
         {
             _rumbleLarge = large;
             _rumbleSmall = small;
             _lightbarColor = Color.FromArgb(r, g, b);
         };
+        _bluetooth.FeedbackSent += onFeedback;
+        _wifi.FeedbackSent += onFeedback;
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 33 };
         int tickCounter = 0;
@@ -229,8 +378,10 @@ public sealed class MainForm : Form
             if (tickCounter >= 30)
             {
                 int hz = System.Threading.Interlocked.Exchange(ref _packetCount, 0);
-                _rateLabel.Text = _bluetooth.IsClientConnected
-                    ? $"Pacotes recebidos: {hz} Hz • Latência baixa"
+                bool anyConnected = _wifi.IsClientConnected || _bluetooth.IsClientConnected;
+                string videoInfo = _video.IsStreaming ? $" • Vídeo {_video.CurrentFps} FPS ({_video.CurrentEncoderName})" : "";
+                _rateLabel.Text = anyConnected
+                    ? $"Pacotes recebidos: {hz} Hz{videoInfo}"
                     : "Pacotes: 0 Hz (Aguardando celular)";
                 tickCounter = 0;
             }
@@ -241,8 +392,37 @@ public sealed class MainForm : Form
         Shown += (_, _) =>
         {
             SwitchControllerType(VirtualControllerType.DualShock4);
+            ApplyStreamConfig();
+            _wifi.Start();
+            _video.Start();
+            _audio.Start();
             _bluetooth.Start();
         };
+    }
+
+    private void ApplyStreamConfig()
+    {
+        var (w, h, fps) = _cbResolution.SelectedIndex switch
+        {
+            1 => (1920, 1080, 60),
+            2 => (1280, 720, 30),
+            _ => (1280, 720, 60)
+        };
+        int bitrate = _cbBitrate.SelectedIndex switch
+        {
+            0 => 6,
+            2 => 16,
+            3 => 24,
+            _ => 10
+        };
+        VideoEncoderPreference enc = _cbEncoder.SelectedIndex switch
+        {
+            1 => VideoEncoderPreference.Nvenc,
+            2 => VideoEncoderPreference.MediaFoundation,
+            3 => VideoEncoderPreference.Software,
+            _ => VideoEncoderPreference.Auto
+        };
+        _video.UpdateConfig(new VideoStreamConfig(w, h, fps, bitrate, enc));
     }
 
     private void SwitchControllerType(VirtualControllerType type)
@@ -272,6 +452,9 @@ public sealed class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _uiTimer.Stop();
+        _audio.Dispose();
+        _video.Dispose();
+        _wifi.Dispose();
         _bluetooth.Dispose();
         _gamepad.Dispose();
         base.OnFormClosing(e);

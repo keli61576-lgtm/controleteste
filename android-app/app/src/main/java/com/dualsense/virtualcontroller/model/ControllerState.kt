@@ -78,11 +78,13 @@ data class ControllerState(
      * [0]=0xAA, [1]=0x55, [2]=0x01, [3]=buttonsLow, [4]=buttonsHigh, [5]=dpad,
      * [6]=lx, [7]=ly, [8]=rx, [9]=ry, [10]=l2, [11]=r2, [12]=seq, [13]=XOR(2..12)
      */
-    fun toBridgePacket(seq: Byte): ByteArray {
+    fun toBridgePacket(seq: Byte): ByteArray = toBridgePacketWithType(seq, 0x01.toByte())
+
+    fun toBridgePacketWithType(seq: Byte, packetType: Byte): ByteArray {
         val packet = ByteArray(BRIDGE_PACKET_SIZE)
         packet[0] = 0xAA.toByte()
         packet[1] = 0x55.toByte()
-        packet[2] = 0x01.toByte()
+        packet[2] = packetType
 
         var btnLow = 0
         if (cross) btnLow = btnLow or (1 shl 0)
@@ -231,5 +233,7 @@ data class ControllerSettings(
     val gyroEnabled: Boolean = false,
     val gyroMode: GyroMode = GyroMode.RIGHT_STICK_ON_L2,
     val gyroSensitivity: Float = 1.4f,
-    val gyroInvertY: Boolean = false
+    val gyroInvertY: Boolean = false,
+    val overlayOpacity: Float = 0.55f,
+    val videoStretchFullscreen: Boolean = false
 )

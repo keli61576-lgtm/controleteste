@@ -293,6 +293,21 @@ object SettingsDialog {
             working = working.copy(stickDeadzone = (2 + p) / 100f)
         }
 
+        // 5. PC Screen Streaming Overlay Section
+        addSectionTitle("Streaming da Tela do PC (Wi-Fi)")
+        val opacityInit = ((working.overlayOpacity - 0.15f) / 0.85f * 85f).roundToInt()
+        addSlider(
+            label = "Transparência dos Botões no Jogo",
+            progress = opacityInit,
+            max = 85,
+            formatter = { "${15 + it}%" }
+        ) { p ->
+            working = working.copy(overlayOpacity = (15 + p) / 100f)
+        }
+        addSwitch("Esticar Vídeo na Tela Inteira", working.videoStretchFullscreen) {
+            working = working.copy(videoStretchFullscreen = it)
+        }
+
         val testBtn = MaterialButton(context).apply {
             text = context.getString(R.string.btn_test_haptics)
             setBackgroundColor(Color.parseColor("#0078FF"))

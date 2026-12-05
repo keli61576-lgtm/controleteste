@@ -9,10 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -35,19 +42,29 @@ import com.dualsense.virtualcontroller.model.FeedbackPacket
 import com.dualsense.virtualcontroller.model.GyroMode
 import com.dualsense.virtualcontroller.model.LayoutConfig
 import com.dualsense.virtualcontroller.sensors.GyroController
+import com.dualsense.virtualcontroller.streaming.AudioStreamPlayer
+import com.dualsense.virtualcontroller.streaming.VideoStreamPlayer
+import com.dualsense.virtualcontroller.streaming.WifiPcClient
 import com.dualsense.virtualcontroller.ui.ConnectionDialog
 import com.dualsense.virtualcontroller.ui.DualSenseControllerView
 import com.dualsense.virtualcontroller.ui.RemapDialog
 import com.dualsense.virtualcontroller.ui.SettingsDialog
+import kotlin.math.min
 
 class MainActivity : AppCompatActivity(),
     DualSenseControllerView.Listener,
-    BluetoothTransportListener {
+    BluetoothTransportListener,
+    VideoStreamPlayer.Listener {
 
     companion object {
         private const val PREFS_NAME = "dualsense_prefs"
         private const val KEY_MODE = "conn_mode"
         private const val KEY_LAST_DEVICE = "last_device"
+        private const val KEY_LAST_PC_IP = "last_pc_ip"
+        private const val KEY_STREAM_VIDEO = "stream_video"
+        private const val KEY_STREAM_AUDIO = "stream_audio"
+        private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
+        private const val KEY_VIDEO_STRETCH = "video_stretch"
         private const val KEY_TACTILE = "tactile_haptics"
         private const val KEY_RUMBLE = "game_rumble"
         private const val KEY_ADAPTIVE = "adaptive_triggers"
@@ -66,6 +83,8 @@ class MainActivity : AppCompatActivity(),
         private const val KEY_BUTTON_MAPPING = "button_mapping"
     }
 
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var videoSurfaceView: SurfaceView
     private lateinit var controllerView: DualSenseControllerView
     private lateinit var hapticEngine: HapticEngine
     private lateinit var gyroController: GyroController
@@ -73,12 +92,26 @@ class MainActivity : AppCompatActivity(),
     private var bluetoothAdapter: BluetoothAdapter? = null
     private lateinit var rfcommClient: RfcommBridgeClient
     private lateinit var hidManager: HidGamepadManager
+    private lateinit var wifiPcClient: WifiPcClient
+    private lateinit var videoStreamPlayer: VideoStreamPlayer
+    private lateinit var audioStreamPlayer: AudioStreamPlayer
     private var activeTransport: BluetoothTransport? = null
 
-    private var connectionMode: ConnectionMode = ConnectionMode.PC_BRIDGE_STEAM
+    private var connectionMode: ConnectionMode = ConnectionMode.WIFI_STREAM_PC
     private var connectionState: ConnectionState = ConnectionState.DISCONNECTED
+    private var statusMessage: String = "Desconectado"
     private var lastDeviceAddress: String? = null
-    private var pendingDialogOpen = false
+    private var lastPcIp: String? = null
+    private var activePcIp: String? = null
+    private var activeVideoPort: Int = WifiPcClient.DEFAULT_VIDEO_PORT
+    private var activeAudioPort: Int = WifiPcClient.DEFAULT_AUDIO_PORT
+    private var streamVideoEnabled: Boolean = true
+    private var streamAudioEnabled: Boolean = true
+    private var surfaceReady: Boolean = false
+    private var videoWidth: Int = 1280
+    private var videoHeight: Int = 720
+    private var pendingBtAction: (() -> Unit)? = null
+    private var connectionDialogHandle: ConnectionDialog.Handle? = null
 
     private var buttonMapping: ButtonMapping = ButtonMapping()
     private val latestTouchState = ControllerState()
@@ -98,12 +131,13 @@ class MainActivity : AppCompatActivity(),
             if (connectionMode == ConnectionMode.DIRECT_HID) {
                 hidManager.initializeProxy()
             }
-            if (pendingDialogOpen) {
-                pendingDialogOpen = false
-                openConnectionDialog()
+            val action = pendingBtAction
+            pendingBtAction = null
+            if (action != null) {
+                ensureBluetoothEnabledAndRun(action)
             }
         } else {
-            pendingDialogOpen = false
+            pendingBtAction = null
             Toast.makeText(this, R.string.permission_bt_required, Toast.LENGTH_LONG).show()
         }
     }
@@ -111,9 +145,10 @@ class MainActivity : AppCompatActivity(),
     private val enableBtLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (bluetoothAdapter?.isEnabled == true && pendingDialogOpen) {
-            pendingDialogOpen = false
-            openConnectionDialog()
+        val action = pendingBtAction
+        pendingBtAction = null
+        if (bluetoothAdapter?.isEnabled == true && action != null) {
+            action()
         }
     }
 
@@ -131,6 +166,9 @@ class MainActivity : AppCompatActivity(),
         hapticEngine = HapticEngine(this)
         rfcommClient = RfcommBridgeClient(bluetoothAdapter, this)
         hidManager = HidGamepadManager(this, bluetoothAdapter, this)
+        wifiPcClient = WifiPcClient(this, this)
+        videoStreamPlayer = VideoStreamPlayer(this)
+        audioStreamPlayer = AudioStreamPlayer()
 
         gyroController = GyroController(
             context = this,
@@ -142,11 +180,60 @@ class MainActivity : AppCompatActivity(),
             }
         )
 
+        rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        videoSurfaceView = SurfaceView(this).apply {
+            visibility = View.GONE
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    surfaceReady = true
+                    if (connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+                        connectionState == ConnectionState.CONNECTED &&
+                        streamVideoEnabled &&
+                        !activePcIp.isNullOrBlank()
+                    ) {
+                        videoStreamPlayer.start(activePcIp!!, activeVideoPort, holder.surface)
+                    }
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    if (surfaceReady) {
+                        videoStreamPlayer.updateSurface(holder.surface)
+                    }
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    surfaceReady = false
+                    videoStreamPlayer.stop()
+                }
+            })
+        }
+        rootFrame.addView(
+            videoSurfaceView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+        rootFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateVideoSurfaceBounds()
+        }
+
         controllerView = DualSenseControllerView(this).apply {
             listener = this@MainActivity
             hapticEngine = this@MainActivity.hapticEngine
+            setBackgroundColor(Color.TRANSPARENT)
         }
-        setContentView(controllerView)
+        rootFrame.addView(
+            controllerView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(rootFrame)
 
         loadPreferences()
         if (hasBluetoothPermissions() && connectionMode == ConnectionMode.DIRECT_HID) {
@@ -175,6 +262,12 @@ class MainActivity : AppCompatActivity(),
         if (hapticEngine.settings.gyroEnabled && gyroController.isAvailable) {
             gyroController.start()
         }
+        if (connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+            connectionState == ConnectionState.CONNECTED &&
+            !activePcIp.isNullOrBlank()
+        ) {
+            startMediaStreamsIfNeeded()
+        }
     }
 
     override fun onPause() {
@@ -184,11 +277,17 @@ class MainActivity : AppCompatActivity(),
         gyroY = 0f
         controllerView.resetAllInputs()
         hapticEngine.stopRumble()
+        videoStreamPlayer.stop()
+        audioStreamPlayer.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         gyroController.stop()
+        wifiPcClient.stopDiscovery()
+        wifiPcClient.disconnect()
+        videoStreamPlayer.stop()
+        audioStreamPlayer.stop()
         rfcommClient.disconnect()
         hidManager.release()
         hapticEngine.stopRumble()
@@ -240,8 +339,12 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onBluetoothButtonClicked() {
+        openConnectionDialog()
+    }
+
+    private fun ensureBluetoothEnabledAndRun(action: () -> Unit) {
         if (!hasBluetoothPermissions()) {
-            pendingDialogOpen = true
+            pendingBtAction = action
             requestBluetoothPermissions()
             return
         }
@@ -251,13 +354,13 @@ class MainActivity : AppCompatActivity(),
             return
         }
         if (!adapter.isEnabled) {
-            pendingDialogOpen = true
+            pendingBtAction = action
             @SuppressLint("MissingPermission")
             val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
             enableBtLauncher.launch(intent)
             return
         }
-        openConnectionDialog()
+        action()
     }
 
     override fun onSettingsButtonClicked() {
@@ -315,17 +418,69 @@ class MainActivity : AppCompatActivity(),
         )
     }
 
+    private fun startWifiDiscovery() {
+        wifiPcClient.startDiscovery(
+            onPcFound = { pc ->
+                connectionDialogHandle?.addDiscoveredWifiPc(pc)
+            },
+            onFinished = {
+                connectionDialogHandle?.onWifiDiscoveryFinished()
+            }
+        )
+    }
+
     private fun openConnectionDialog() {
-        ConnectionDialog.show(
+        connectionDialogHandle = ConnectionDialog.show(
             context = this,
             adapter = bluetoothAdapter,
             currentMode = connectionMode,
             connectionState = connectionState,
+            statusMessage = statusMessage,
+            lastPcIp = lastPcIp,
             lastDeviceAddress = lastDeviceAddress,
-            onConnectRequested = { mode, device -> connectToDevice(mode, device) },
+            streamVideoEnabled = streamVideoEnabled,
+            streamAudioEnabled = streamAudioEnabled,
+            onStreamTogglesChanged = { video, audio ->
+                streamVideoEnabled = video
+                streamAudioEnabled = audio
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_STREAM_VIDEO, video)
+                    .putBoolean(KEY_STREAM_AUDIO, audio)
+                    .apply()
+                if (connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+                    connectionState == ConnectionState.CONNECTED
+                ) {
+                    applyLiveStreamToggles()
+                }
+            },
+            onStartWifiScan = { startWifiDiscovery() },
+            onStopWifiScan = { wifiPcClient.stopDiscovery() },
+            onConnectWifi = { ip, ctrlPort, vidPort, audPort, displayName ->
+                val cleanIp = ip.trim()
+                if (cleanIp.isNotEmpty()) {
+                    lastPcIp = cleanIp
+                    activePcIp = cleanIp
+                    activeVideoPort = vidPort
+                    activeAudioPort = audPort
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putString(KEY_LAST_PC_IP, cleanIp)
+                        .putString(KEY_MODE, ConnectionMode.WIFI_STREAM_PC.name)
+                        .apply()
+                }
+                connectionMode = ConnectionMode.WIFI_STREAM_PC
+                stopAllStreamsAndTransports(exceptWifi = true)
+                activeTransport = wifiPcClient
+                wifiPcClient.connectWifi(cleanIp, ctrlPort, displayName)
+            },
+            onConnectBluetoothRequested = { mode, device ->
+                ensureBluetoothEnabledAndRun {
+                    connectToDevice(mode, device)
+                }
+            },
             onDisconnectRequested = {
-                activeTransport?.disconnect()
+                stopAllStreamsAndTransports(exceptWifi = false)
                 hapticEngine.stopRumble()
+                connectionDialogHandle?.updateStatus(ConnectionState.DISCONNECTED, "Desconectado")
             },
             onModeChanged = { newMode ->
                 connectionMode = newMode
@@ -335,6 +490,67 @@ class MainActivity : AppCompatActivity(),
                 }
             }
         )
+        startWifiDiscovery()
+    }
+
+    private fun stopAllStreamsAndTransports(exceptWifi: Boolean) {
+        videoStreamPlayer.stop()
+        audioStreamPlayer.stop()
+        videoSurfaceView.visibility = View.GONE
+        controllerView.isStreamingOverlay = false
+        controllerView.streamFpsText = ""
+        rfcommClient.disconnect()
+        hidManager.disconnect()
+        if (!exceptWifi) {
+            wifiPcClient.disconnect()
+            activeTransport = null
+        }
+    }
+
+    private fun startMediaStreamsIfNeeded() {
+        val ip = activePcIp ?: return
+        applyLiveStreamToggles(ip)
+    }
+
+    private fun applyLiveStreamToggles(ipOverride: String? = activePcIp) {
+        val ip = ipOverride ?: return
+        if (streamVideoEnabled) {
+            videoSurfaceView.visibility = View.VISIBLE
+            updateVideoSurfaceBounds()
+            controllerView.isStreamingOverlay = true
+            if (surfaceReady) {
+                videoStreamPlayer.start(ip, activeVideoPort, videoSurfaceView.holder.surface)
+            }
+        } else {
+            videoStreamPlayer.stop()
+            videoSurfaceView.visibility = View.GONE
+            controllerView.isStreamingOverlay = false
+            controllerView.streamFpsText = ""
+        }
+
+        if (streamAudioEnabled) {
+            audioStreamPlayer.start(ip, activeAudioPort)
+        } else {
+            audioStreamPlayer.stop()
+        }
+    }
+
+    private fun updateVideoSurfaceBounds() {
+        val containerW = rootFrame.width
+        val containerH = rootFrame.height
+        if (containerW <= 0 || containerH <= 0) return
+
+        val lp = videoSurfaceView.layoutParams as FrameLayout.LayoutParams
+        if (hapticEngine.settings.videoStretchFullscreen || videoWidth <= 0 || videoHeight <= 0) {
+            lp.width = FrameLayout.LayoutParams.MATCH_PARENT
+            lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+        } else {
+            val scale = min(containerW.toFloat() / videoWidth, containerH.toFloat() / videoHeight)
+            lp.width = (videoWidth * scale).toInt().coerceAtLeast(1)
+            lp.height = (videoHeight * scale).toInt().coerceAtLeast(1)
+        }
+        lp.gravity = Gravity.CENTER
+        videoSurfaceView.layoutParams = lp
     }
 
     private fun connectToDevice(mode: ConnectionMode, device: BluetoothDevice) {
@@ -345,21 +561,60 @@ class MainActivity : AppCompatActivity(),
             .putString(KEY_LAST_DEVICE, device.address)
             .apply()
 
-        activeTransport?.disconnect()
+        stopAllStreamsAndTransports(exceptWifi = false)
         activeTransport = when (mode) {
             ConnectionMode.PC_BRIDGE_STEAM -> rfcommClient
             ConnectionMode.DIRECT_HID -> hidManager
+            ConnectionMode.WIFI_STREAM_PC -> wifiPcClient
         }
         activeTransport?.connect(device)
     }
 
     override fun onStateChanged(state: ConnectionState, message: String) {
         runOnUiThread {
+            val prevState = connectionState
             connectionState = state
+            statusMessage = message
             controllerView.setConnectionStatus(state, message)
-            if (state == ConnectionState.DISCONNECTED || state == ConnectionState.ERROR) {
+            connectionDialogHandle?.updateStatus(state, message)
+
+            if (state == ConnectionState.CONNECTED &&
+                prevState != ConnectionState.CONNECTED &&
+                connectionMode == ConnectionMode.WIFI_STREAM_PC
+            ) {
+                startMediaStreamsIfNeeded()
+                connectionDialogHandle?.dismiss()
+                if (streamVideoEnabled) {
+                    Toast.makeText(this, "Conectado! Iniciando tela e som do PC...", Toast.LENGTH_SHORT).show()
+                }
+            } else if (state == ConnectionState.DISCONNECTED || state == ConnectionState.ERROR) {
                 hapticEngine.stopRumble()
+                videoStreamPlayer.stop()
+                audioStreamPlayer.stop()
+                videoSurfaceView.visibility = View.GONE
+                controllerView.isStreamingOverlay = false
+                controllerView.streamFpsText = ""
             }
+        }
+    }
+
+    override fun onVideoSizeChanged(width: Int, height: Int) {
+        runOnUiThread {
+            videoWidth = width
+            videoHeight = height
+            updateVideoSurfaceBounds()
+        }
+    }
+
+    override fun onVideoStats(fps: Int) {
+        runOnUiThread {
+            controllerView.streamFpsText = if (fps > 0) "$fps FPS" else ""
+        }
+    }
+
+    override fun onVideoError(message: String) {
+        runOnUiThread {
+            controllerView.streamFpsText = message
         }
     }
 
@@ -397,6 +652,7 @@ class MainActivity : AppCompatActivity(),
     private fun applySettings(settings: ControllerSettings) {
         hapticEngine.settings = settings
         controllerView.settings = settings
+        updateVideoSurfaceBounds()
         gyroController.sensitivity = settings.gyroSensitivity
         gyroController.invertY = settings.gyroInvertY
         if (settings.gyroEnabled && gyroController.isAvailable) {
@@ -410,10 +666,13 @@ class MainActivity : AppCompatActivity(),
 
     private fun loadPreferences() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val modeName = prefs.getString(KEY_MODE, ConnectionMode.PC_BRIDGE_STEAM.name)
+        val modeName = prefs.getString(KEY_MODE, ConnectionMode.WIFI_STREAM_PC.name)
         connectionMode = runCatching { ConnectionMode.valueOf(modeName ?: "") }
-            .getOrDefault(ConnectionMode.PC_BRIDGE_STEAM)
+            .getOrDefault(ConnectionMode.WIFI_STREAM_PC)
         lastDeviceAddress = prefs.getString(KEY_LAST_DEVICE, null)
+        lastPcIp = prefs.getString(KEY_LAST_PC_IP, null)
+        streamVideoEnabled = prefs.getBoolean(KEY_STREAM_VIDEO, true)
+        streamAudioEnabled = prefs.getBoolean(KEY_STREAM_AUDIO, true)
 
         val themeName = prefs.getString(KEY_THEME, DualSenseTheme.CLASSIC_WHITE.name)
         val theme = runCatching { DualSenseTheme.valueOf(themeName ?: "") }
@@ -440,7 +699,9 @@ class MainActivity : AppCompatActivity(),
             gyroEnabled = prefs.getBoolean(KEY_GYRO_ENABLED, false),
             gyroMode = gyroMode,
             gyroSensitivity = prefs.getFloat(KEY_GYRO_SENS, 1.4f),
-            gyroInvertY = prefs.getBoolean(KEY_GYRO_INVERT_Y, false)
+            gyroInvertY = prefs.getBoolean(KEY_GYRO_INVERT_Y, false),
+            overlayOpacity = prefs.getFloat(KEY_OVERLAY_OPACITY, 0.55f),
+            videoStretchFullscreen = prefs.getBoolean(KEY_VIDEO_STRETCH, false)
         )
         applySettings(loaded)
     }
@@ -467,6 +728,8 @@ class MainActivity : AppCompatActivity(),
             .putString(KEY_GYRO_MODE, s.gyroMode.name)
             .putFloat(KEY_GYRO_SENS, s.gyroSensitivity)
             .putBoolean(KEY_GYRO_INVERT_Y, s.gyroInvertY)
+            .putFloat(KEY_OVERLAY_OPACITY, s.overlayOpacity)
+            .putBoolean(KEY_VIDEO_STRETCH, s.videoStretchFullscreen)
             .apply()
     }
 }

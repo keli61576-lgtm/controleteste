@@ -58,11 +58,23 @@ jobs:
       - name: Publish Single-File PC Bridge (.exe)
         run: dotnet publish pc-bridge/DualSensePCBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/pc-bridge
 
+      - name: Bundle FFmpeg (NVENC + DXGI Desktop Duplication)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          $zip = "$env:TEMP\ffmpeg.zip"
+          $ext = "$env:TEMP\ffmpeg-ext"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $ffmpegExe = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found inside archive" }
+          Copy-Item $ffmpegExe.FullName -Destination "dist/pc-bridge/ffmpeg.exe" -Force
+
       - name: Upload Windows PC Bridge
         uses: actions/upload-artifact@v4
         with:
           name: DualSensePCBridge-Windows-EXE
-          path: dist/pc-bridge/DualSensePCBridge.exe
+          path: dist/pc-bridge/
           retention-days: 30
 
   release:
@@ -91,3 +103,4 @@ jobs:
           files: |
             release-assets/DualSenseVirtualController.apk
             release-assets/DualSensePCBridge.exe
+            release-assets/ffmpeg.exe
