@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace DualSensePCBridge;
 
@@ -20,7 +22,7 @@ public sealed record VideoStreamConfig(
     int Width = 1280,
     int Height = 720,
     int Fps = 60,
-    int BitrateMbps = 10,
+    int BitrateMbps = 16,
     VideoEncoderPreference EncoderPreference = VideoEncoderPreference.Auto
 );
 
@@ -44,6 +46,7 @@ public sealed class VideoStreamService : IDisposable
     public int CurrentFps { get; private set; }
 
     public event Action<string>? StatusChanged;
+    public event Action<bool>? StreamingStateChanged;
 
     public void Start()
     {
@@ -104,7 +107,7 @@ public sealed class VideoStreamService : IDisposable
 
                 TcpClient client = listener.AcceptTcpClient();
                 client.NoDelay = true;
-                client.SendBufferSize = 262144;
+                client.SendBufferSize = 65536;
                 client.SendTimeout = 2500;
 
                 // Replace any previous stale viewer
@@ -162,6 +165,7 @@ public sealed class VideoStreamService : IDisposable
             netOut.Flush();
 
             IsStreaming = true;
+            StreamingStateChanged?.Invoke(true);
 
             foreach (var (tierName, args) in BuildEncoderTiers(cfg))
             {
@@ -188,6 +192,7 @@ public sealed class VideoStreamService : IDisposable
         {
             IsStreaming = false;
             CurrentFps = 0;
+            StreamingStateChanged?.Invoke(false);
             lock (_lock)
             {
                 KillFfmpegLocked();
@@ -483,41 +488,78 @@ public sealed class VideoStreamService : IDisposable
 
     private static List<(string Name, string Args)> BuildEncoderTiers(VideoStreamConfig cfg)
     {
-        int bufK = Math.Max(150, (cfg.BitrateMbps * 1000) / Math.Max(15, cfg.Fps) * 2);
+        int maxRate = Math.Max(cfg.BitrateMbps + 4, (int)Math.Ceiling(cfg.BitrateMbps * 1.5));
+        int bufM = Math.Max(8, cfg.BitrateMbps);
+        int gop = Math.Max(60, cfg.Fps * 5);
+
+        Rectangle screenBounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        bool matchesNative = screenBounds.Width == cfg.Width && screenBounds.Height == cfg.Height;
+
+        string ddagrabFilter = matchesNative
+            ? "hwdownload,format=bgra,format=nv12"
+            : $"hwdownload,format=bgra,scale={cfg.Width}:{cfg.Height}:flags=bilinear,format=nv12";
+
+        string nvencOpts =
+            $"-c:v h264_nvenc -preset p4 -tune ll -zerolatency 1 -delay 0 -no-scenecut 1 -bf 0 " +
+            $"-rc vbr -cq 19 -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -bufsize {bufM}M -g {gop} " +
+            $"-spatial-aq 1 -aq-strength 8 -profile:v high -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+
+        string ddagrabDirectNvenc =
+            $"-hide_banner -loglevel error -init_hw_device d3d11va " +
+            $"-f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
+            nvencOpts;
 
         string ddagrabNvenc =
             $"-hide_banner -loglevel error -f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
-            $"-vf hwdownload,format=bgra,scale={cfg.Width}:{cfg.Height}:flags=fast_bilinear,format=nv12 " +
-            $"-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -delay 0 -no-scenecut 1 -bf 0 " +
-            $"-rc cbr -b:v {cfg.BitrateMbps}M -maxrate {cfg.BitrateMbps}M -bufsize {bufK}k -g {cfg.Fps} " +
-            $"-profile:v main -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+            $"-vf {ddagrabFilter} " +
+            nvencOpts;
 
         string ddagrabMf =
             $"-hide_banner -loglevel error -f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
-            $"-vf hwdownload,format=bgra,scale={cfg.Width}:{cfg.Height}:flags=fast_bilinear,format=nv12 " +
-            $"-c:v h264_mf -rate_control cbr -b:v {cfg.BitrateMbps}M -g {cfg.Fps} -bf 0 " +
+            $"-vf {ddagrabFilter} " +
+            $"-c:v h264_mf -rate_control vbr -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -g {gop} -bf 0 " +
             $"-an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+
+        string gdiScale = matchesNative
+            ? "format=nv12"
+            : $"scale={cfg.Width}:{cfg.Height}:flags=bilinear,format=nv12";
 
         string gdiNvenc =
             $"-hide_banner -loglevel error -f gdigrab -framerate {cfg.Fps} -draw_mouse 1 -i desktop " +
-            $"-vf scale={cfg.Width}:{cfg.Height}:flags=fast_bilinear,format=nv12 " +
-            $"-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -delay 0 -no-scenecut 1 -bf 0 " +
-            $"-rc cbr -b:v {cfg.BitrateMbps}M -maxrate {cfg.BitrateMbps}M -bufsize {bufK}k -g {cfg.Fps} " +
-            $"-profile:v main -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+            $"-vf {gdiScale} " +
+            nvencOpts;
+
+        string gdiX264Scale = matchesNative
+            ? "format=yuv420p"
+            : $"scale={cfg.Width}:{cfg.Height}:flags=bilinear,format=yuv420p";
 
         string gdiX264 =
             $"-hide_banner -loglevel error -f gdigrab -framerate {cfg.Fps} -draw_mouse 1 -i desktop " +
-            $"-vf scale={cfg.Width}:{cfg.Height}:flags=fast_bilinear,format=yuv420p " +
-            $"-c:v libx264 -preset ultrafast -tune zerolatency -b:v {cfg.BitrateMbps}M -maxrate {cfg.BitrateMbps}M " +
-            $"-bufsize {bufK}k -g {cfg.Fps} -bf 0 -profile:v main -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+            $"-vf {gdiX264Scale} " +
+            $"-c:v libx264 -preset veryfast -tune zerolatency -crf 21 -maxrate {maxRate}M " +
+            $"-bufsize {bufM}M -g {gop} -bf 0 -profile:v high -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
+
+        var nvencList = new List<(string Name, string Args)>();
+        if (matchesNative)
+        {
+            nvencList.Add(("NVIDIA NVENC (Zero-Copy DXGI)", ddagrabDirectNvenc));
+        }
+        nvencList.Add(("NVIDIA NVENC (DXGI)", ddagrabNvenc));
+        nvencList.Add(("NVIDIA NVENC (GDI)", gdiNvenc));
+
+        var autoList = new List<(string Name, string Args)>();
+        if (matchesNative)
+        {
+            autoList.Add(("NVIDIA NVENC (Zero-Copy DXGI)", ddagrabDirectNvenc));
+        }
+        autoList.Add(("NVIDIA NVENC (DXGI)", ddagrabNvenc));
+        autoList.Add(("Windows GPU (MediaFoundation)", ddagrabMf));
+        autoList.Add(("NVIDIA NVENC (GDI)", gdiNvenc));
+        autoList.Add(("CPU (x264 Ultrafast)", gdiX264));
 
         return cfg.EncoderPreference switch
         {
-            VideoEncoderPreference.Nvenc => new()
-            {
-                ("NVIDIA NVENC (DXGI)", ddagrabNvenc),
-                ("NVIDIA NVENC (GDI)", gdiNvenc)
-            },
+            VideoEncoderPreference.Nvenc => nvencList,
             VideoEncoderPreference.MediaFoundation => new()
             {
                 ("Windows GPU (MediaFoundation)", ddagrabMf),
@@ -527,13 +569,7 @@ public sealed class VideoStreamService : IDisposable
             {
                 ("CPU (x264 Ultrafast)", gdiX264)
             },
-            _ => new()
-            {
-                ("NVIDIA NVENC (DXGI)", ddagrabNvenc),
-                ("Windows GPU (MediaFoundation)", ddagrabMf),
-                ("NVIDIA NVENC (GDI)", gdiNvenc),
-                ("CPU (x264 Ultrafast)", gdiX264)
-            }
+            _ => autoList
         };
     }
 

@@ -68,6 +68,7 @@ public sealed class WifiControlServer : IDisposable
 
             _controlUdp = new UdpClient(AddressFamily.InterNetwork);
             _controlUdp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            try { _controlUdp.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, 0xB8); } catch { }
             _controlUdp.Client.ReceiveTimeout = 600;
             _controlUdp.Client.Bind(new IPEndPoint(IPAddress.Any, ControlPort));
 

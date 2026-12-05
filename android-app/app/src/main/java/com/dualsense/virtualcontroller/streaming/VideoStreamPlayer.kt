@@ -82,7 +82,7 @@ class VideoStreamPlayer(
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
-                    receiveBufferSize = 262144
+                    receiveBufferSize = 65536
                     soTimeout = 5000
                     connect(InetSocketAddress(targetIp, targetPort), 4000)
                 }
@@ -175,9 +175,14 @@ class VideoStreamPlayer(
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
+            setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            setInteger("vendor.low-latency.enable", 1)
         }
         try {
             codec.configure(format, surface, null, 0)
@@ -202,8 +207,19 @@ class VideoStreamPlayer(
 
             while (running && activeCodec === codec) {
                 try {
-                    val outIdx = codec.dequeueOutputBuffer(info, 20_000)
+                    var outIdx = codec.dequeueOutputBuffer(info, 15_000)
                     if (outIdx >= 0) {
+                        // Drain any queued decoded frames and render only the newest one (0 backlog)
+                        while (true) {
+                            val newerIdx = codec.dequeueOutputBuffer(info, 0)
+                            if (newerIdx >= 0) {
+                                codec.releaseOutputBuffer(outIdx, false)
+                                renderedCount++
+                                outIdx = newerIdx
+                            } else {
+                                break
+                            }
+                        }
                         codec.releaseOutputBuffer(outIdx, true)
                         renderedCount++
                         val now = SystemClock.elapsedRealtime()

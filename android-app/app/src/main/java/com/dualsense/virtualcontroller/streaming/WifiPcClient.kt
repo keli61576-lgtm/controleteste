@@ -89,6 +89,7 @@ class WifiPcClient(
     private val stateLock = Object()
     private val latestState = ControllerState()
     private var stateDirty = false
+    private var urgentDirty = false
     private var seqCounter = 0
 
     override fun connect(device: BluetoothDevice) {
@@ -254,6 +255,7 @@ class WifiPcClient(
             val pcAddr = InetAddress.getByName(ip)
             sock = DatagramSocket().apply {
                 soTimeout = 400
+                try { trafficClass = 0xB8 } catch (_: Throwable) {}
             }
             controlSocket = sock
 
@@ -332,6 +334,7 @@ class WifiPcClient(
                 }
 
                 var shouldSend: Boolean
+                var wasUrgent = false
                 synchronized(stateLock) {
                     val elapsed = now - lastSendMs
                     if (!stateDirty && elapsed < 50L) {
@@ -339,18 +342,27 @@ class WifiPcClient(
                             stateLock.wait(50L - elapsed)
                         } catch (_: InterruptedException) {
                         }
+                    } else if (stateDirty && !urgentDirty && elapsed < 4L) {
+                        try {
+                            stateLock.wait(4L - elapsed)
+                        } catch (_: InterruptedException) {
+                        }
                     }
                     shouldSend = stateDirty || (SystemClock.elapsedRealtime() - lastSendMs) >= 50L
                     if (shouldSend) {
                         snapshot.copyFrom(latestState)
+                        wasUrgent = urgentDirty
                         stateDirty = false
+                        urgentDirty = false
                     }
                 }
 
                 if (shouldSend && running && !sock.isClosed) {
                     sendPacket(sock, pcAddr, port, TYPE_STATE, snapshot)
                     lastSendMs = SystemClock.elapsedRealtime()
-                    Thread.sleep(4)
+                    if (!wasUrgent) {
+                        // Analog-only updates are already paced by stateLock.wait(4 - elapsed) above
+                    }
                 }
             }
 
@@ -392,8 +404,22 @@ class WifiPcClient(
     override fun sendState(state: ControllerState) {
         if (!running) return
         synchronized(stateLock) {
+            val digitalChanged = latestState.cross != state.cross ||
+                latestState.circle != state.circle ||
+                latestState.square != state.square ||
+                latestState.triangle != state.triangle ||
+                latestState.l1 != state.l1 ||
+                latestState.r1 != state.r1 ||
+                latestState.create != state.create ||
+                latestState.options != state.options ||
+                latestState.l3 != state.l3 ||
+                latestState.r3 != state.r3 ||
+                latestState.ps != state.ps ||
+                latestState.touchpad != state.touchpad ||
+                latestState.dpad != state.dpad
             latestState.copyFrom(state)
             stateDirty = true
+            if (digitalChanged) urgentDirty = true
             stateLock.notifyAll()
         }
     }

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -9,11 +10,21 @@ namespace DualSensePCBridge;
 
 public sealed class MainForm : Form
 {
+    private const int HOTKEY_ID_PRIVACY = 9001;
+    private const int WM_HOTKEY = 0x0312;
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
     private readonly VirtualGamepadService _gamepad;
     private readonly BluetoothServerService _bluetooth;
     private readonly WifiControlServer _wifi;
     private readonly VideoStreamService _video;
     private readonly AudioStreamService _audio;
+    private readonly PcPrivacyService _privacy;
 
     private readonly Label _driverStatusLabel;
     private readonly Label _btStatusLabel;
@@ -24,6 +35,8 @@ public sealed class MainForm : Form
     private readonly ComboBox _cbBitrate;
     private readonly ComboBox _cbEncoder;
     private readonly CheckBox _chkAudio;
+    private readonly CheckBox _chkBlackout;
+    private readonly CheckBox _chkMutePc;
     private readonly RadioButton _rbDualShock4;
     private readonly RadioButton _rbXbox360;
     private readonly Button _btnInstallViGEm;
@@ -41,8 +54,8 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "DualSense PC Bridge — Controle + Tela & Som no Celular";
-        ClientSize = new Size(800, 625);
-        MinimumSize = new Size(740, 560);
+        ClientSize = new Size(800, 655);
+        MinimumSize = new Size(740, 585);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(14, 17, 24);
         ForeColor = Color.FromArgb(242, 245, 250);
@@ -53,6 +66,7 @@ public sealed class MainForm : Form
         _wifi = new WifiControlServer(_gamepad);
         _video = new VideoStreamService();
         _audio = new AudioStreamService();
+        _privacy = new PcPrivacyService(this);
 
         // Header panel
         var header = new Panel
@@ -168,7 +182,7 @@ public sealed class MainForm : Form
             Text = $"Streaming de Tela + Som para o Celular (IP do PC no Wi-Fi: {NetworkHelper.GetLocalIpv4Address()})",
             ForeColor = Color.FromArgb(120, 225, 165),
             Location = new Point(18, 208),
-            Size = new Size(764, 96),
+            Size = new Size(764, 122),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
 
@@ -193,19 +207,25 @@ public sealed class MainForm : Form
         _cbBitrate = new ComboBox
         {
             Location = new Point(276, 24),
-            Width = 90,
+            Width = 128,
             DropDownStyle = ComboBoxStyle.DropDownList,
             BackColor = Color.FromArgb(26, 33, 48),
             ForeColor = Color.White
         };
-        _cbBitrate.Items.AddRange(new object[] { "6 Mbps", "10 Mbps", "16 Mbps", "24 Mbps" });
+        _cbBitrate.Items.AddRange(new object[]
+        {
+            "10 Mbps",
+            "16 Mbps (Recom.)",
+            "24 Mbps (Nítido)",
+            "35 Mbps (Ultra)"
+        });
         _cbBitrate.SelectedIndex = 1;
 
-        var lblEnc = new Label { Text = "Placa:", Location = new Point(376, 28), AutoSize = true, ForeColor = Color.FromArgb(200, 210, 230) };
+        var lblEnc = new Label { Text = "Placa:", Location = new Point(412, 28), AutoSize = true, ForeColor = Color.FromArgb(200, 210, 230) };
         _cbEncoder = new ComboBox
         {
-            Location = new Point(422, 24),
-            Width = 165,
+            Location = new Point(456, 24),
+            Width = 148,
             DropDownStyle = ComboBoxStyle.DropDownList,
             BackColor = Color.FromArgb(26, 33, 48),
             ForeColor = Color.White
@@ -222,16 +242,33 @@ public sealed class MainForm : Form
         _chkAudio = new CheckBox
         {
             Text = "Enviar Som (WASAPI)",
-            Location = new Point(598, 26),
+            Location = new Point(612, 26),
             AutoSize = true,
             Checked = true,
             ForeColor = Color.White
         };
 
+        _chkBlackout = new CheckBox
+        {
+            Text = "Apagar tela do PC ao transmitir (Ctrl+Alt+F12 restaura)",
+            Location = new Point(14, 58),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = Color.FromArgb(230, 238, 250)
+        };
+        _chkMutePc = new CheckBox
+        {
+            Text = "Mutar som do PC ao transmitir (só sai no celular)",
+            Location = new Point(412, 58),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = Color.FromArgb(230, 238, 250)
+        };
+
         _streamStatusLabel = new Label
         {
             Text = "Vídeo & Som aguardando celular...",
-            Location = new Point(14, 62),
+            Location = new Point(14, 90),
             Size = new Size(734, 22),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             ForeColor = Color.FromArgb(165, 220, 190)
@@ -241,6 +278,8 @@ public sealed class MainForm : Form
         _cbBitrate.SelectedIndexChanged += (_, _) => ApplyStreamConfig();
         _cbEncoder.SelectedIndexChanged += (_, _) => ApplyStreamConfig();
         _chkAudio.CheckedChanged += (_, _) => _audio.Enabled = _chkAudio.Checked;
+        _chkBlackout.CheckedChanged += (_, _) => _privacy.BlackoutScreenEnabled = _chkBlackout.Checked;
+        _chkMutePc.CheckedChanged += (_, _) => _privacy.MuteSpeakersEnabled = _chkMutePc.Checked;
 
         streamGroup.Controls.Add(lblRes);
         streamGroup.Controls.Add(_cbResolution);
@@ -249,6 +288,8 @@ public sealed class MainForm : Form
         streamGroup.Controls.Add(lblEnc);
         streamGroup.Controls.Add(_cbEncoder);
         streamGroup.Controls.Add(_chkAudio);
+        streamGroup.Controls.Add(_chkBlackout);
+        streamGroup.Controls.Add(_chkMutePc);
         streamGroup.Controls.Add(_streamStatusLabel);
 
         // Controller Mode group
@@ -256,7 +297,7 @@ public sealed class MainForm : Form
         {
             Text = "Tipo de Controle Reconhecido pelo Windows / Steam",
             ForeColor = Color.FromArgb(170, 185, 210),
-            Location = new Point(18, 310),
+            Location = new Point(18, 336),
             Size = new Size(764, 62),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
@@ -310,8 +351,8 @@ public sealed class MainForm : Form
         // Live telemetry canvas
         _telemetryPanel = new TelemetryPanel
         {
-            Location = new Point(18, 380),
-            Size = new Size(764, 228),
+            Location = new Point(18, 406),
+            Size = new Size(764, 232),
             Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
 
@@ -344,6 +385,8 @@ public sealed class MainForm : Form
                 ? Color.FromArgb(46, 204, 113)
                 : Color.FromArgb(165, 220, 190);
         });
+        _video.StreamingStateChanged += active => BeginInvoke(() => _privacy.SetStreamingActive(active));
+        _privacy.StatusChanged += msg => BeginInvoke(() => _streamStatusLabel.Text = msg);
 
         _audio.StatusChanged += msg => BeginInvoke(() =>
         {
@@ -410,10 +453,10 @@ public sealed class MainForm : Form
         };
         int bitrate = _cbBitrate.SelectedIndex switch
         {
-            0 => 6,
-            2 => 16,
-            3 => 24,
-            _ => 10
+            0 => 10,
+            2 => 24,
+            3 => 35,
+            _ => 16
         };
         VideoEncoderPreference enc = _cbEncoder.SelectedIndex switch
         {
@@ -449,9 +492,29 @@ public sealed class MainForm : Form
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Ctrl + Alt + F12 emergency toggle to restore PC monitor while streaming
+        RegisterHotKey(Handle, HOTKEY_ID_PRIVACY, 0x0003, 0x7B);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID_PRIVACY)
+        {
+            _privacy.ToggleEmergencyRestore();
+            _chkBlackout.Checked = _privacy.BlackoutScreenEnabled;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        try { UnregisterHotKey(Handle, HOTKEY_ID_PRIVACY); } catch { }
         _uiTimer.Stop();
+        _privacy.Dispose();
         _audio.Dispose();
         _video.Dispose();
         _wifi.Dispose();

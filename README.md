@@ -34,7 +34,7 @@ Transforme seu celular Android em um **controle PS5 DualSense completo** para jo
 
 1. No Windows, mantenha o **ViGEmBus** instalado (https://github.com/nefarius/ViGEmBus/releases/latest) e extraia `DualSensePCBridge.exe` + `ffmpeg.exe` na **mesma pasta**.
 2. Abra o **`DualSensePCBridge.exe`** no PC (se o **Firewall do Windows** pedir permissão de rede, marque **Redes Privadas** e clique em **Permitir acesso**).
-   - No quadro verde de Streaming, você pode escolher **720p 60 FPS** ou **1080p 60 FPS**, taxa de bits (`6` a `24 Mbps`) e confirmar a placa **NVIDIA NVENC**.
+   - No quadro verde de Streaming, você pode escolher **720p 60 FPS** ou **1080p 60 FPS**, taxa de bits (**16 Mbps** a **35 Mbps**) e manter **Auto (NVIDIA NVENC)** + **Apagar tela do PC** / **Mutar som do PC** ativados *(pressione **`Ctrl + Alt + F12`** a qualquer momento para restaurar a tela do PC)*.
 3. Deixe o **celular e o PC na mesma rede Wi-Fi** (de preferência **Wi-Fi 5 GHz** para menor latência).
 4. Abra o **`DualSense Virtual`** no celular, toque no ícone de conexão no topo do touchpad e clique no seu PC encontrado automaticamente (ou digite o **IP** mostrado na janela do `DualSensePCBridge.exe`).
 5. Pronto! O jogo aparece em tela cheia no celular com som, vibração e botões transparentes.

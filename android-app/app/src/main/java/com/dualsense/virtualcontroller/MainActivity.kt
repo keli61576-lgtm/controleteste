@@ -116,6 +116,7 @@ class MainActivity : AppCompatActivity(),
     private var buttonMapping: ButtonMapping = ButtonMapping()
     private val latestTouchState = ControllerState()
     private val mappedOutputState = ControllerState()
+    private val dispatchLock = Any()
 
     @Volatile
     private var gyroX = 0f
@@ -311,31 +312,33 @@ class MainActivity : AppCompatActivity(),
     private fun dispatchCombinedState() {
         val transport = activeTransport ?: return
         val settings = hapticEngine.settings
-        synchronized(latestTouchState) {
-            buttonMapping.applyTo(latestTouchState, mappedOutputState)
-        }
+        synchronized(dispatchLock) {
+            synchronized(latestTouchState) {
+                buttonMapping.applyTo(latestTouchState, mappedOutputState)
+            }
 
-        if (settings.gyroEnabled && gyroController.isAvailable) {
-            val gx = gyroX
-            val gy = gyroY
-            when (settings.gyroMode) {
-                GyroMode.RIGHT_STICK_ALWAYS -> {
-                    mappedOutputState.rx = (mappedOutputState.rx + gx).coerceIn(-1f, 1f)
-                    mappedOutputState.ry = (mappedOutputState.ry + gy).coerceIn(-1f, 1f)
-                }
-                GyroMode.RIGHT_STICK_ON_L2 -> {
-                    if (mappedOutputState.l2 > 0.20f) {
+            if (settings.gyroEnabled && gyroController.isAvailable) {
+                val gx = gyroX
+                val gy = gyroY
+                when (settings.gyroMode) {
+                    GyroMode.RIGHT_STICK_ALWAYS -> {
                         mappedOutputState.rx = (mappedOutputState.rx + gx).coerceIn(-1f, 1f)
                         mappedOutputState.ry = (mappedOutputState.ry + gy).coerceIn(-1f, 1f)
                     }
-                }
-                GyroMode.LEFT_STICK_STEERING -> {
-                    mappedOutputState.lx = (mappedOutputState.lx + gx).coerceIn(-1f, 1f)
+                    GyroMode.RIGHT_STICK_ON_L2 -> {
+                        if (mappedOutputState.l2 > 0.20f) {
+                            mappedOutputState.rx = (mappedOutputState.rx + gx).coerceIn(-1f, 1f)
+                            mappedOutputState.ry = (mappedOutputState.ry + gy).coerceIn(-1f, 1f)
+                        }
+                    }
+                    GyroMode.LEFT_STICK_STEERING -> {
+                        mappedOutputState.lx = (mappedOutputState.lx + gx).coerceIn(-1f, 1f)
+                    }
                 }
             }
-        }
 
-        transport.sendState(mappedOutputState)
+            transport.sendState(mappedOutputState)
+        }
     }
 
     override fun onBluetoothButtonClicked() {

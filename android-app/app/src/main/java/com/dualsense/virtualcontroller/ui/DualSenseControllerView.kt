@@ -1337,9 +1337,17 @@ class DualSenseControllerView @JvmOverloads constructor(
                 handlePointerDown(id, event.getX(idx), event.getY(idx))
             }
             MotionEvent.ACTION_MOVE -> {
+                val activeIds = HashSet<Int>(event.pointerCount)
                 for (i in 0 until event.pointerCount) {
                     val id = event.getPointerId(i)
+                    activeIds.add(id)
                     handlePointerMove(id, event.getX(i), event.getY(i))
+                }
+                if (pointerMap.isNotEmpty()) {
+                    val staleIds = pointerMap.keys.filter { it !in activeIds }
+                    for (stale in staleIds) {
+                        handlePointerUp(stale)
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -1563,11 +1571,13 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        if (hypot(x - faceCx, y - faceCy) <= faceOrbit + faceBtnRadius * 1.55f) {
+        if (hypot(x - faceCx, y - faceCy) <= faceOrbit + faceBtnRadius * 1.25f) {
             val btnIdx = findClosestFaceButton(x, y)
-            pointerMap[pointerId] = PointerAssignment(Zone.FACE_CLUSTER, btnIdx)
-            syncFaceButtonsFromPointers(fireHaptic = true)
-            return
+            if (btnIdx >= 0) {
+                pointerMap[pointerId] = PointerAssignment(Zone.FACE_CLUSTER, btnIdx)
+                syncFaceButtonsFromPointers(fireHaptic = true)
+                return
+            }
         }
 
         if (hitRectExpanded(createRect, x, y, 18f)) {
@@ -1602,7 +1612,7 @@ class DualSenseControllerView @JvmOverloads constructor(
             invalidate()
             return
         }
-        if (touchpadRect.contains(x, y)) {
+        if (!isStreamingOverlay && touchpadRect.contains(x, y)) {
             pointerMap[pointerId] = PointerAssignment(Zone.TOUCHPAD)
             controllerState.touchpad = true
             hapticEngine?.onSystemButtonPress()
@@ -1630,13 +1640,7 @@ class DualSenseControllerView @JvmOverloads constructor(
                     invalidate()
                 }
             }
-            Zone.FACE_CLUSTER -> {
-                val btnIdx = findClosestFaceButton(x, y)
-                if (btnIdx != assign.subState) {
-                    assign.subState = btnIdx
-                    syncFaceButtonsFromPointers(fireHaptic = true)
-                }
-            }
+            Zone.FACE_CLUSTER -> Unit // Locked strictly to the button pressed on ACTION_DOWN
             else -> Unit
         }
     }
@@ -1786,7 +1790,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         )
         var bestIdx = -1
         var bestDist = Float.MAX_VALUE
-        val maxCapture = faceBtnRadius * 1.95f
+        val maxCapture = faceBtnRadius * 1.15f
         for (i in centers.indices) {
             val d = hypot(x - centers[i].first, y - centers[i].second)
             if (d < bestDist && d <= maxCapture) {
