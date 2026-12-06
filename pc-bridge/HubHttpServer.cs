@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace DualSensePCBridge;
 
@@ -21,15 +22,17 @@ public sealed class HubHttpServer : IDisposable
     };
 
     private readonly GameLibraryService _library;
+    private readonly Control _uiInvoker;
     private volatile bool _running;
     private TcpListener? _listener;
     private Thread? _acceptThread;
 
     public event Action<string>? LaunchRequested;
 
-    public HubHttpServer(GameLibraryService library)
+    public HubHttpServer(GameLibraryService library, Control uiInvoker)
     {
         _library = library;
+        _uiInvoker = uiInvoker;
     }
 
     public void Start()
@@ -107,7 +110,9 @@ public sealed class HubHttpServer : IDisposable
                             name = g.Name,
                             exePath = g.ExecutablePath,
                             category = g.Category,
-                            source = g.Source
+                            source = g.Source,
+                            hasCover = _library.HasRealCover(g),
+                            hasHero = _library.HasRealHero(g)
                         })
                     };
                     WriteJson(stream, 200, payload);
@@ -151,7 +156,20 @@ public sealed class HubHttpServer : IDisposable
                 if (method == "POST" && path.StartsWith("/api/launch/", StringComparison.Ordinal))
                 {
                     string id = Uri.UnescapeDataString(path["/api/launch/".Length..]);
-                    bool ok = _library.LaunchGame(id, out string msg, out string gameName);
+                    bool ok = false;
+                    string msg = string.Empty;
+                    string gameName = string.Empty;
+                    if (_uiInvoker.IsHandleCreated && !_uiInvoker.IsDisposed)
+                    {
+                        _uiInvoker.Invoke(() =>
+                        {
+                            ok = _library.LaunchGame(id, out msg, out gameName);
+                        });
+                    }
+                    else
+                    {
+                        ok = _library.LaunchGame(id, out msg, out gameName);
+                    }
                     if (ok) LaunchRequested?.Invoke(gameName);
                     WriteJson(stream, ok ? 200 : 400, new { ok, message = msg, gameName });
                     return;
@@ -193,6 +211,26 @@ public sealed class HubHttpServer : IDisposable
                     }
                     int count = _library.AddWatchFolder(req.FolderPath);
                     WriteJson(stream, 200, new { ok = true, added = count });
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/folders/delete")
+                {
+                    var req = JsonSerializer.Deserialize<AddFolderRequest>(body, JsonOpts);
+                    if (req == null || string.IsNullOrWhiteSpace(req.FolderPath))
+                    {
+                        WriteJson(stream, 400, new { ok = false, message = "Caminho da pasta vazio." });
+                        return;
+                    }
+                    _library.RemoveWatchFolder(req.FolderPath);
+                    WriteJson(stream, 200, new { ok = true });
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/folders/rescan")
+                {
+                    int added = _library.RescanWatchFolders();
+                    WriteJson(stream, 200, new { ok = true, added });
                     return;
                 }
 
@@ -337,6 +375,7 @@ public sealed class HubHttpServer : IDisposable
             $"HTTP/1.1 {code} {reason}\r\n" +
             $"Content-Type: {mime}\r\n" +
             $"Content-Length: {payload.Length}\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
             cacheHdr +
             "Connection: close\r\n\r\n";
         byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);

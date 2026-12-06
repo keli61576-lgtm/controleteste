@@ -516,6 +516,12 @@ public sealed class GameLibraryService
         return (cover, hero);
     }
 
+    public bool HasRealCover(GameEntry entry) =>
+        !string.IsNullOrWhiteSpace(entry.CoverPath) && File.Exists(entry.CoverPath);
+
+    public bool HasRealHero(GameEntry entry) =>
+        !string.IsNullOrWhiteSpace(entry.HeroPath) && File.Exists(entry.HeroPath);
+
     public bool LaunchGame(string id, out string message, out string gameName)
     {
         GameEntry? entry;
@@ -531,17 +537,31 @@ public sealed class GameLibraryService
         }
         gameName = entry.Name;
 
+        string target = entry.ExecutablePath?.Trim() ?? string.Empty;
+        bool isUri = target.Contains("://", StringComparison.Ordinal);
+        if (!isUri && !File.Exists(target))
+        {
+            message = $"Arquivo não encontrado no PC: {target}";
+            return false;
+        }
+
         try
         {
+            string workDir = entry.WorkingDirectory;
+            if ((string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir)) && !isUri)
+            {
+                workDir = Path.GetDirectoryName(target) ?? string.Empty;
+            }
+
             var psi = new ProcessStartInfo
             {
-                FileName = entry.ExecutablePath,
-                Arguments = entry.Arguments,
+                FileName = target,
+                Arguments = entry.Arguments ?? string.Empty,
                 UseShellExecute = true
             };
-            if (!string.IsNullOrWhiteSpace(entry.WorkingDirectory) && Directory.Exists(entry.WorkingDirectory))
+            if (!string.IsNullOrWhiteSpace(workDir) && Directory.Exists(workDir))
             {
-                psi.WorkingDirectory = entry.WorkingDirectory;
+                psi.WorkingDirectory = workDir;
             }
             var proc = Process.Start(psi);
             lock (_lock)

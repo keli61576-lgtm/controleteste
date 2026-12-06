@@ -57,6 +57,34 @@ class HubApiClient {
         imageCache.evictAll()
     }
 
+    fun fetchLibraryRawJson(
+        ip: String,
+        port: Int,
+        callback: (Result<String>) -> Unit
+    ) {
+        executor.execute {
+            val res = runCatching {
+                httpRequest("GET", "http://$ip:$port/api/games", null)
+            }
+            mainHandler.post { callback(res) }
+        }
+    }
+
+    fun browsePcRawJson(
+        ip: String,
+        port: Int,
+        path: String,
+        callback: (Result<String>) -> Unit
+    ) {
+        executor.execute {
+            val res = runCatching {
+                val encoded = URLEncoder.encode(path, "UTF-8")
+                httpRequest("GET", "http://$ip:$port/api/browse?path=$encoded", null)
+            }
+            mainHandler.post { callback(res) }
+        }
+    }
+
     fun fetchLibrary(
         ip: String,
         port: Int,
@@ -216,6 +244,45 @@ class HubApiClient {
                     put("folderPath", folderPath)
                 }.toString()
                 val resp = httpRequest("POST", "http://$ip:$port/api/folders/add", body)
+                val obj = JSONObject(resp)
+                ok = obj.optBoolean("ok", false)
+                added = obj.optInt("added", 0)
+            } catch (_: Throwable) {
+            }
+            mainHandler.post { callback(ok, added) }
+        }
+    }
+
+    fun removeWatchFolder(
+        ip: String,
+        port: Int,
+        folderPath: String,
+        callback: (Boolean) -> Unit
+    ) {
+        executor.execute {
+            val ok = try {
+                val body = JSONObject().apply {
+                    put("folderPath", folderPath)
+                }.toString()
+                val resp = httpRequest("POST", "http://$ip:$port/api/folders/delete", body)
+                JSONObject(resp).optBoolean("ok", false)
+            } catch (_: Throwable) {
+                false
+            }
+            mainHandler.post { callback(ok) }
+        }
+    }
+
+    fun rescanWatchFolders(
+        ip: String,
+        port: Int,
+        callback: (ok: Boolean, added: Int) -> Unit
+    ) {
+        executor.execute {
+            var ok = false
+            var added = 0
+            try {
+                val resp = httpRequest("POST", "http://$ip:$port/api/folders/rescan", "{}")
                 val obj = JSONObject(resp)
                 ok = obj.optBoolean("ok", false)
                 added = obj.optInt("added", 0)

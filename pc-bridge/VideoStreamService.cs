@@ -488,9 +488,9 @@ public sealed class VideoStreamService : IDisposable
 
     private static List<(string Name, string Args)> BuildEncoderTiers(VideoStreamConfig cfg)
     {
-        int maxRate = Math.Max(cfg.BitrateMbps + 4, (int)Math.Ceiling(cfg.BitrateMbps * 1.5));
-        int bufM = Math.Max(8, cfg.BitrateMbps);
-        int gop = Math.Max(60, cfg.Fps * 5);
+        int maxRate = cfg.BitrateMbps;
+        int bufM = Math.Max(2, cfg.BitrateMbps / 4);
+        int gop = Math.Max(120, cfg.Fps * 4);
 
         Rectangle screenBounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
         bool matchesNative = screenBounds.Width == cfg.Width && screenBounds.Height == cfg.Height;
@@ -500,14 +500,9 @@ public sealed class VideoStreamService : IDisposable
             : $"hwdownload,format=bgra,scale={cfg.Width}:{cfg.Height}:flags=bilinear,format=nv12";
 
         string nvencOpts =
-            $"-c:v h264_nvenc -preset p4 -tune ll -zerolatency 1 -delay 0 -no-scenecut 1 -bf 0 " +
-            $"-rc vbr -cq 19 -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -bufsize {bufM}M -g {gop} " +
-            $"-spatial-aq 1 -aq-strength 8 -profile:v high -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
-
-        string ddagrabDirectNvenc =
-            $"-hide_banner -loglevel error -init_hw_device d3d11va " +
-            $"-f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
-            nvencOpts;
+            $"-c:v h264_nvenc -preset p2 -tune ull -zerolatency 1 -delay 0 -no-scenecut 1 -bf 0 " +
+            $"-rc cbr -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -bufsize {bufM}M -g {gop} " +
+            $"-profile:v high -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
 
         string ddagrabNvenc =
             $"-hide_banner -loglevel error -f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
@@ -517,7 +512,7 @@ public sealed class VideoStreamService : IDisposable
         string ddagrabMf =
             $"-hide_banner -loglevel error -f lavfi -i ddagrab=framerate={cfg.Fps}:output_idx=0:draw_mouse=1 " +
             $"-vf {ddagrabFilter} " +
-            $"-c:v h264_mf -rate_control vbr -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -g {gop} -bf 0 " +
+            $"-c:v h264_mf -rate_control cbr -b:v {cfg.BitrateMbps}M -maxrate {maxRate}M -g {gop} -bf 0 " +
             $"-an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
 
         string gdiScale = matchesNative
@@ -536,26 +531,22 @@ public sealed class VideoStreamService : IDisposable
         string gdiX264 =
             $"-hide_banner -loglevel error -f gdigrab -framerate {cfg.Fps} -draw_mouse 1 -i desktop " +
             $"-vf {gdiX264Scale} " +
-            $"-c:v libx264 -preset veryfast -tune zerolatency -crf 21 -maxrate {maxRate}M " +
+            $"-c:v libx264 -preset veryfast -tune zerolatency -crf 21 -maxrate {Math.Max(cfg.BitrateMbps + 4, cfg.BitrateMbps)}M " +
             $"-bufsize {bufM}M -g {gop} -bf 0 -profile:v high -an -f flv -flvflags no_duration_filesize -flush_packets 1 pipe:1";
 
-        var nvencList = new List<(string Name, string Args)>();
-        if (matchesNative)
+        var nvencList = new List<(string Name, string Args)>
         {
-            nvencList.Add(("NVIDIA NVENC (Zero-Copy DXGI)", ddagrabDirectNvenc));
-        }
-        nvencList.Add(("NVIDIA NVENC (DXGI)", ddagrabNvenc));
-        nvencList.Add(("NVIDIA NVENC (GDI)", gdiNvenc));
+            ("NVIDIA NVENC (DXGI)", ddagrabNvenc),
+            ("NVIDIA NVENC (GDI)", gdiNvenc)
+        };
 
-        var autoList = new List<(string Name, string Args)>();
-        if (matchesNative)
+        var autoList = new List<(string Name, string Args)>
         {
-            autoList.Add(("NVIDIA NVENC (Zero-Copy DXGI)", ddagrabDirectNvenc));
-        }
-        autoList.Add(("NVIDIA NVENC (DXGI)", ddagrabNvenc));
-        autoList.Add(("Windows GPU (MediaFoundation)", ddagrabMf));
-        autoList.Add(("NVIDIA NVENC (GDI)", gdiNvenc));
-        autoList.Add(("CPU (x264 Ultrafast)", gdiX264));
+            ("NVIDIA NVENC (DXGI)", ddagrabNvenc),
+            ("Windows GPU (MediaFoundation)", ddagrabMf),
+            ("NVIDIA NVENC (GDI)", gdiNvenc),
+            ("CPU (x264 Ultrafast)", gdiX264)
+        };
 
         return cfg.EncoderPreference switch
         {

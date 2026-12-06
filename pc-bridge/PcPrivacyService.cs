@@ -11,6 +11,7 @@ public sealed class PcPrivacyService : IDisposable
 {
     private readonly Control _uiDispatcher;
     private BlackoutOverlayForm? _overlay;
+    private System.Windows.Forms.Timer? _blackoutDelayTimer;
     private bool _streamingActive;
     private bool _blackoutEnabled = true;
     private bool _muteEnabled = true;
@@ -99,31 +100,54 @@ public sealed class PcPrivacyService : IDisposable
 
         if (show)
         {
-            if (_overlay == null || _overlay.IsDisposed)
+            if (_overlay != null && !_overlay.IsDisposed && _overlay.Visible)
             {
-                var form = new BlackoutOverlayForm();
-                form.Show();
-                if (!form.AffinitySucceeded)
-                {
-                    form.Close();
-                    form.Dispose();
-                    _overlay = null;
-                    StatusChanged?.Invoke("Aviso: Windows não suportou WDA_EXCLUDEFROMCAPTURE; tela do PC mantida acesa.");
-                    return;
-                }
-                _overlay = form;
+                return;
             }
-            DimMonitorBrightnessAsync();
+            if (_blackoutDelayTimer == null)
+            {
+                _blackoutDelayTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+                _blackoutDelayTimer.Tick += (_, _) =>
+                {
+                    _blackoutDelayTimer?.Stop();
+                    if (!_disposed && _streamingActive && _blackoutEnabled)
+                    {
+                        ShowOverlayNow();
+                    }
+                };
+            }
+            _blackoutDelayTimer.Stop();
+            _blackoutDelayTimer.Start();
         }
         else
         {
+            _blackoutDelayTimer?.Stop();
             CloseOverlay();
             RestoreMonitorBrightnessAsync();
         }
     }
 
+    private void ShowOverlayNow()
+    {
+        if (_overlay == null || _overlay.IsDisposed)
+        {
+            var form = new BlackoutOverlayForm();
+            if (!form.ShowWithoutFocus())
+            {
+                form.Close();
+                form.Dispose();
+                _overlay = null;
+                StatusChanged?.Invoke("Aviso: Windows não suportou WDA_EXCLUDEFROMCAPTURE; tela do PC mantida acesa.");
+                return;
+            }
+            _overlay = form;
+        }
+        DimMonitorBrightnessAsync();
+    }
+
     private void CloseOverlay()
     {
+        _blackoutDelayTimer?.Stop();
         if (_overlay != null)
         {
             try
@@ -256,6 +280,8 @@ public sealed class PcPrivacyService : IDisposable
         if (_disposed) return;
         _disposed = true;
         AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+        try { _blackoutDelayTimer?.Stop(); _blackoutDelayTimer?.Dispose(); } catch { }
+        _blackoutDelayTimer = null;
         RestoreAll();
     }
 
@@ -267,10 +293,14 @@ public sealed class PcPrivacyService : IDisposable
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WM_NCHITTEST = 0x0084;
         private const int HTTRANSPARENT = -1;
+        private const int SW_SHOWNOACTIVATE = 4;
         private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         public bool AffinitySucceeded { get; private set; }
 
@@ -296,10 +326,18 @@ public sealed class PcPrivacyService : IDisposable
             }
         }
 
-        protected override void OnLoad(EventArgs e)
+        protected override void OnHandleCreated(EventArgs e)
         {
-            base.OnLoad(e);
+            base.OnHandleCreated(e);
             AffinitySucceeded = SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
+        }
+
+        public bool ShowWithoutFocus()
+        {
+            CreateHandle();
+            if (!AffinitySucceeded) return false;
+            ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            return true;
         }
 
         protected override void WndProc(ref Message m)

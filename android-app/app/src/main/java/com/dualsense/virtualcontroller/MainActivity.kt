@@ -39,8 +39,6 @@ import com.dualsense.virtualcontroller.bluetooth.HidGamepadManager
 import com.dualsense.virtualcontroller.bluetooth.RfcommBridgeClient
 import com.dualsense.virtualcontroller.haptics.HapticEngine
 import com.dualsense.virtualcontroller.hub.HubApiClient
-import com.dualsense.virtualcontroller.hub.PcGameAddDialog
-import com.dualsense.virtualcontroller.hub.PcGameItem
 import com.dualsense.virtualcontroller.hub.Ps5HubView
 import com.dualsense.virtualcontroller.model.ButtonMapping
 import com.dualsense.virtualcontroller.model.ControllerSettings
@@ -286,7 +284,7 @@ class MainActivity : AppCompatActivity(),
 
         if (!lastPcIp.isNullOrBlank()) {
             activePcIp = lastPcIp
-            ps5HubView.setConnectionInfo(lastPcIp, activeHubPort, null, isConnected = false)
+            ps5HubView.setConnectionInfo(lastPcIp, activeHubPort, null, connectionState, statusMessage)
             refreshHubLibrary()
         }
         autoDiscoverPcForHub()
@@ -344,6 +342,7 @@ class MainActivity : AppCompatActivity(),
         videoStreamPlayer.stop()
         audioStreamPlayer.stop()
         hubApiClient.shutdown()
+        ps5HubView.destroyWebView()
         rfcommClient.disconnect()
         hidManager.release()
         hapticEngine.stopRumble()
@@ -667,6 +666,7 @@ class MainActivity : AppCompatActivity(),
             connectionState = state
             statusMessage = message
             controllerView.setConnectionStatus(state, message)
+            ps5HubView.setConnectionInfo(activePcIp ?: lastPcIp, activeHubPort, null, state, message)
             connectionDialogHandle?.updateStatus(state, message)
 
             if (state == ConnectionState.CONNECTED &&
@@ -699,9 +699,11 @@ class MainActivity : AppCompatActivity(),
     // =====================================================================
 
     private fun autoDiscoverPcForHub() {
+        var foundAny = false
         wifiPcClient.startDiscovery(
             onPcFound = { pc ->
-                if (activePcIp.isNullOrBlank() || activePcIp == pc.ip) {
+                foundAny = true
+                if (!wifiPcClient.isConnected() || activePcIp.isNullOrBlank() || activePcIp == pc.ip) {
                     activePcIp = pc.ip
                     lastPcIp = pc.ip
                     activeControlPort = pc.controlPort
@@ -711,7 +713,8 @@ class MainActivity : AppCompatActivity(),
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_LAST_PC_IP, pc.ip)
                         .apply()
-                    if (connectionMode == ConnectionMode.WIFI_STREAM_PC && !wifiPcClient.isConnected()) {
+                    ps5HubView.setConnectionInfo(pc.ip, pc.hubPort, pc.name, connectionState, statusMessage)
+                    if (connectionMode == ConnectionMode.WIFI_STREAM_PC && !wifiPcClient.isActiveFor(pc.ip)) {
                         activeTransport = wifiPcClient
                         wifiPcClient.connectWifi(pc.ip, pc.controlPort, pc.name)
                     }
@@ -721,15 +724,27 @@ class MainActivity : AppCompatActivity(),
             },
             onFinished = {
                 connectionDialogHandle?.onWifiDiscoveryFinished()
+                if (!foundAny && !wifiPcClient.isConnected()) {
+                    val savedIp = lastPcIp
+                    if (!savedIp.isNullOrBlank() &&
+                        connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+                        !wifiPcClient.isActiveFor(savedIp)
+                    ) {
+                        activePcIp = savedIp
+                        activeTransport = wifiPcClient
+                        wifiPcClient.connectWifi(savedIp, activeControlPort, null)
+                        refreshHubLibrary()
+                    }
+                }
             }
         )
     }
 
     private fun refreshHubLibrary() {
         val ip = activePcIp ?: lastPcIp ?: return
-        hubApiClient.fetchLibrary(ip, activeHubPort) { result ->
-            result.onSuccess { snapshot ->
-                ps5HubView.setLibraryData(hubApiClient, ip, activeHubPort, snapshot)
+        hubApiClient.fetchLibraryRawJson(ip, activeHubPort) { result ->
+            result.onSuccess { rawJson ->
+                ps5HubView.setLibraryJson(rawJson)
             }
         }
     }
@@ -739,7 +754,7 @@ class MainActivity : AppCompatActivity(),
         ps5HubView.visibility = View.GONE
         if (withVideoStream) {
             val ip = activePcIp ?: lastPcIp
-            if (ip != null && (!wifiPcClient.isConnected() || activeTransport !== wifiPcClient)) {
+            if (ip != null && (!wifiPcClient.isActiveFor(ip) || activeTransport !== wifiPcClient)) {
                 connectionMode = ConnectionMode.WIFI_STREAM_PC
                 activeTransport = wifiPcClient
                 wifiPcClient.connectWifi(ip, activeControlPort, null)
@@ -777,22 +792,9 @@ class MainActivity : AppCompatActivity(),
         openConnectionDialog()
     }
 
-    override fun onAddGameClicked() {
-        val ip = activePcIp ?: lastPcIp
-        if (ip.isNullOrBlank()) {
-            Toast.makeText(this, "Conecte-se ao PC pelo Wi-Fi primeiro!", Toast.LENGTH_SHORT).show()
-            openConnectionDialog()
-            return
-        }
-        PcGameAddDialog.show(this, ip, activeHubPort, hubApiClient) {
-            hubApiClient.clearImageCache()
-            refreshHubLibrary()
-        }
-    }
-
     override fun onRefreshClicked() {
         hubApiClient.clearImageCache()
-        if (activePcIp.isNullOrBlank()) {
+        if (activePcIp.isNullOrBlank() || !wifiPcClient.isConnected()) {
             autoDiscoverPcForHub()
         } else {
             refreshHubLibrary()
@@ -826,18 +828,18 @@ class MainActivity : AppCompatActivity(),
             openConnectionDialog()
             return
         }
-        Toast.makeText(this, "Buscando jogos da Steam no PC...", Toast.LENGTH_SHORT).show()
+        ps5HubView.showToast("Buscando jogos da Steam no PC...")
         hubApiClient.scanSteam(ip, activeHubPort) { ok, added ->
             if (ok) {
-                Toast.makeText(this, "Steam: $added jogo(s) adicionado(s)!", Toast.LENGTH_SHORT).show()
+                ps5HubView.showToast("Steam: $added jogo(s) adicionado(s).")
                 refreshHubLibrary()
             } else {
-                Toast.makeText(this, "Não foi possível conectar ao PC ($ip).", Toast.LENGTH_SHORT).show()
+                ps5HubView.showToast("Não foi possível conectar ao PC ($ip).")
             }
         }
     }
 
-    override fun onLaunchGame(game: PcGameItem) {
+    override fun onLaunchGame(gameId: String, gameName: String) {
         val ip = activePcIp ?: lastPcIp
         if (ip.isNullOrBlank()) {
             Toast.makeText(this, "Conecte ao PC primeiro!", Toast.LENGTH_SHORT).show()
@@ -845,15 +847,15 @@ class MainActivity : AppCompatActivity(),
             return
         }
         activePcIp = ip
-        ps5HubView.showLaunchingOverlay(game.name)
+        ps5HubView.showLaunchingOverlay(gameName)
 
-        if (!wifiPcClient.isConnected() || activeTransport !== wifiPcClient) {
+        if (!wifiPcClient.isActiveFor(ip) || activeTransport !== wifiPcClient) {
             connectionMode = ConnectionMode.WIFI_STREAM_PC
             activeTransport = wifiPcClient
             wifiPcClient.connectWifi(ip, activeControlPort, null)
         }
 
-        hubApiClient.launchGame(ip, activeHubPort, game.id) { ok, msg ->
+        hubApiClient.launchGame(ip, activeHubPort, gameId) { ok, msg ->
             if (!ok) {
                 ps5HubView.hideLaunchingOverlay()
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -862,15 +864,72 @@ class MainActivity : AppCompatActivity(),
             uiHandler.postDelayed({
                 ps5HubView.hideLaunchingOverlay()
                 enterPlayMode(withVideoStream = streamVideoEnabled)
-            }, 1600L)
+            }, 3000L)
         }
     }
 
-    override fun onDeleteGame(game: PcGameItem) {
+    override fun onDeleteGame(gameId: String, gameName: String) {
         val ip = activePcIp ?: lastPcIp ?: return
-        hubApiClient.deleteGame(ip, activeHubPort, game.id) { ok ->
+        hubApiClient.deleteGame(ip, activeHubPort, gameId) { ok ->
             if (ok) {
-                Toast.makeText(this, "'${game.name}' removido.", Toast.LENGTH_SHORT).show()
+                ps5HubView.showToast("$gameName removido.")
+                refreshHubLibrary()
+            }
+        }
+    }
+
+    override fun onBrowsePc(path: String) {
+        val ip = activePcIp ?: lastPcIp
+        if (ip.isNullOrBlank()) {
+            openConnectionDialog()
+            return
+        }
+        hubApiClient.browsePcRawJson(ip, activeHubPort, path) { res ->
+            res.onSuccess { rawJson ->
+                ps5HubView.setBrowseResultJson(rawJson)
+            }.onFailure {
+                ps5HubView.showToast("Não foi possível listar pastas do PC ($ip).")
+            }
+        }
+    }
+
+    override fun onAddManualGame(name: String, exePath: String, category: String) {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.addGame(ip, activeHubPort, name, exePath, category) { ok, msg ->
+            ps5HubView.showToast(msg)
+            if (ok) {
+                refreshHubLibrary()
+            }
+        }
+    }
+
+    override fun onAddWatchFolder(folderPath: String) {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.addWatchFolder(ip, activeHubPort, folderPath) { ok, added ->
+            if (ok) {
+                ps5HubView.showToast("Pasta adicionada! $added jogo(s) encontrado(s).")
+                refreshHubLibrary()
+            } else {
+                ps5HubView.showToast("Pasta inválida ou inacessível no PC.")
+            }
+        }
+    }
+
+    override fun onRemoveWatchFolder(folderPath: String) {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.removeWatchFolder(ip, activeHubPort, folderPath) { ok ->
+            if (ok) {
+                ps5HubView.showToast("Pasta removida.")
+                refreshHubLibrary()
+            }
+        }
+    }
+
+    override fun onRescanFolders() {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.rescanWatchFolders(ip, activeHubPort) { ok, added ->
+            if (ok) {
+                ps5HubView.showToast("Escaneamento concluído: $added novo(s) jogo(s).")
                 refreshHubLibrary()
             }
         }

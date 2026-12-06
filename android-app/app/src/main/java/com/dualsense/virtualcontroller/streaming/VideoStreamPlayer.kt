@@ -8,6 +8,7 @@ import android.view.Surface
 import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicLong
 
 class VideoStreamPlayer(
     private val listener: Listener
@@ -39,16 +40,19 @@ class VideoStreamPlayer(
     @Volatile
     private var activeCodec: MediaCodec? = null
 
+    private val sessionCounter = AtomicLong(0)
+
     fun start(ip: String, port: Int, surface: Surface) {
         stop()
         if (ip.isBlank() || !surface.isValid) return
 
+        val mySession = sessionCounter.incrementAndGet()
         targetIp = ip.trim()
         targetPort = port
         activeSurface = surface
         running = true
 
-        workerThread = Thread({ runStreamLoop() }, "VideoStreamPlayer").apply {
+        workerThread = Thread({ runStreamLoop(mySession) }, "VideoStreamPlayer").apply {
             isDaemon = true
             start()
         }
@@ -63,6 +67,7 @@ class VideoStreamPlayer(
     }
 
     fun stop() {
+        sessionCounter.incrementAndGet()
         running = false
         try { activeSocket?.close() } catch (_: Throwable) {}
         activeSocket = null
@@ -70,8 +75,8 @@ class VideoStreamPlayer(
         listener.onVideoStats(0)
     }
 
-    private fun runStreamLoop() {
-        while (running) {
+    private fun runStreamLoop(mySession: Long) {
+        while (running && sessionCounter.get() == mySession) {
             val surface = activeSurface
             if (surface == null || !surface.isValid) {
                 try { Thread.sleep(100) } catch (_: InterruptedException) { break }
@@ -79,12 +84,17 @@ class VideoStreamPlayer(
             }
 
             var sock: Socket? = null
+            var localCodec: MediaCodec? = null
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
                     receiveBufferSize = 65536
                     soTimeout = 5000
                     connect(InetSocketAddress(targetIp, targetPort), 4000)
+                }
+                if (sessionCounter.get() != mySession || !running) {
+                    try { sock.close() } catch (_: Throwable) {}
+                    return
                 }
                 activeSocket = sock
 
@@ -96,7 +106,9 @@ class VideoStreamPlayer(
                     header[2] != 'D'.code.toByte() ||
                     header[3] != '1'.code.toByte()
                 ) {
-                    listener.onVideoError("Cabeçalho de vídeo inválido")
+                    if (sessionCounter.get() == mySession) {
+                        listener.onVideoError("Cabeçalho de vídeo inválido")
+                    }
                     break
                 }
 
@@ -104,18 +116,25 @@ class VideoStreamPlayer(
                 val height = ((header[6].toInt() and 0xFF) shl 8) or (header[7].toInt() and 0xFF)
                 val fps = (header[8].toInt() and 0xFF).coerceIn(15, 120)
 
+                if (sessionCounter.get() != mySession || !running) break
                 listener.onVideoSizeChanged(width, height)
 
-                val codec = createLowLatencyDecoder(width, height, fps, surface)
-                activeCodec = codec
+                localCodec = createLowLatencyDecoder(width, height, fps, surface)
+                if (sessionCounter.get() != mySession || !running) {
+                    try { localCodec.stop() } catch (_: Throwable) {}
+                    try { localCodec.release() } catch (_: Throwable) {}
+                    localCodec = null
+                    break
+                }
+                activeCodec = localCodec
 
-                startOutputDrainThread(codec)
+                startOutputDrainThread(localCodec, mySession)
 
                 var payloadBuf = ByteArray(512 * 1024)
                 var ptsUs = 0L
                 val frameStepUs = 1_000_000L / fps
 
-                while (running && !sock.isClosed) {
+                while (running && sessionCounter.get() == mySession && !sock.isClosed) {
                     val frameType = dis.readUnsignedByte()
                     val payloadLen = dis.readInt()
                     if (payloadLen <= 0 || payloadLen > 8 * 1024 * 1024) break
@@ -126,13 +145,13 @@ class VideoStreamPlayer(
                     dis.readFully(payloadBuf, 0, payloadLen)
 
                     val inIdx = try {
-                        codec.dequeueInputBuffer(50_000)
+                        localCodec.dequeueInputBuffer(50_000)
                     } catch (_: Throwable) {
                         -1
                     }
                     if (inIdx < 0) continue
 
-                    val inBuf = codec.getInputBuffer(inIdx) ?: continue
+                    val inBuf = localCodec.getInputBuffer(inIdx) ?: continue
                     inBuf.clear()
                     inBuf.put(payloadBuf, 0, payloadLen)
 
@@ -146,19 +165,24 @@ class VideoStreamPlayer(
                         ptsUs += frameStepUs
                         t
                     }
-                    codec.queueInputBuffer(inIdx, 0, payloadLen, presentationUs, flags)
+                    localCodec.queueInputBuffer(inIdx, 0, payloadLen, presentationUs, flags)
                 }
             } catch (t: Throwable) {
-                if (running) {
+                if (running && sessionCounter.get() == mySession) {
                     listener.onVideoError("Reconectando vídeo: ${t.message ?: "rede"}")
                 }
             } finally {
-                releaseCodec()
                 try { sock?.close() } catch (_: Throwable) {}
-                activeSocket = null
+                if (sessionCounter.get() == mySession) {
+                    releaseCodec()
+                    activeSocket = null
+                } else if (localCodec != null) {
+                    try { localCodec.stop() } catch (_: Throwable) {}
+                    try { localCodec.release() } catch (_: Throwable) {}
+                }
             }
 
-            if (running) {
+            if (running && sessionCounter.get() == mySession) {
                 try { Thread.sleep(700) } catch (_: InterruptedException) { break }
             }
         }
@@ -199,13 +223,13 @@ class VideoStreamPlayer(
         return codec
     }
 
-    private fun startOutputDrainThread(codec: MediaCodec) {
+    private fun startOutputDrainThread(codec: MediaCodec, mySession: Long) {
         outputThread = Thread({
             val info = MediaCodec.BufferInfo()
             var renderedCount = 0
             var fpsWindowStart = SystemClock.elapsedRealtime()
 
-            while (running && activeCodec === codec) {
+            while (running && sessionCounter.get() == mySession && activeCodec === codec) {
                 try {
                     var outIdx = codec.dequeueOutputBuffer(info, 15_000)
                     if (outIdx >= 0) {

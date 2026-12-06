@@ -73,7 +73,7 @@ public sealed class MainForm : Form
         _privacy = new PcPrivacyService(this);
         _library = new GameLibraryService();
         _library.Load();
-        _hubServer = new HubHttpServer(_library);
+        _hubServer = new HubHttpServer(_library, this);
 
         // Header panel
         var header = new Panel

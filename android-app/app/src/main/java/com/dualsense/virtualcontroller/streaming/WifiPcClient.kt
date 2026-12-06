@@ -20,6 +20,7 @@ import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class DiscoveredPc(
     val name: String,
@@ -84,6 +85,8 @@ class WifiPcClient(
 
     @Volatile
     private var controlSocket: DatagramSocket? = null
+
+    private val sessionCounter = AtomicLong(0)
 
     private var senderThread: Thread? = null
     private var receiverThread: Thread? = null
@@ -233,6 +236,9 @@ class WifiPcClient(
         beaconSocket = null
     }
 
+    fun isActiveFor(ip: String): Boolean =
+        running && connected && targetIp.equals(ip.trim(), ignoreCase = true)
+
     fun connectWifi(
         ip: String,
         controlPort: Int = DEFAULT_CONTROL_PORT,
@@ -245,6 +251,7 @@ class WifiPcClient(
         }
 
         stopInternal(notifyDisconnected = false)
+        val mySession = sessionCounter.incrementAndGet()
         targetIp = cleanIp
         targetControlPort = controlPort
         targetLabel = displayName?.takeIf { it.isNotBlank() } ?: cleanIp
@@ -253,19 +260,23 @@ class WifiPcClient(
 
         listener.onStateChanged(ConnectionState.CONNECTING, "Conectando Wi-Fi em $targetLabel...")
 
-        senderThread = Thread({ runControlSession(cleanIp, controlPort) }, "WifiPcSender").apply {
+        senderThread = Thread({ runControlSession(mySession, cleanIp, controlPort) }, "WifiPcSender").apply {
             isDaemon = true
             start()
         }
     }
 
-    private fun runControlSession(ip: String, port: Int) {
+    private fun runControlSession(mySession: Long, ip: String, port: Int) {
         var sock: DatagramSocket? = null
         try {
             val pcAddr = InetAddress.getByName(ip)
             sock = DatagramSocket().apply {
                 soTimeout = 400
                 try { trafficClass = 0xB8 } catch (_: Throwable) {}
+            }
+            if (sessionCounter.get() != mySession || !running) {
+                try { sock.close() } catch (_: Throwable) {}
+                return
             }
             controlSocket = sock
 
@@ -274,10 +285,11 @@ class WifiPcClient(
 
             receiverThread = Thread({
                 val buf = ByteArray(64)
-                while (running && !sock.isClosed) {
+                while (running && sessionCounter.get() == mySession && !sock.isClosed) {
                     try {
                         val pkt = DatagramPacket(buf, buf.size)
                         sock.receive(pkt)
+                        if (sessionCounter.get() != mySession) break
                         if (pkt.length >= 9 &&
                             pkt.data[0] == FB_HEADER_0 &&
                             pkt.data[1] == FB_HEADER_1
@@ -288,14 +300,14 @@ class WifiPcClient(
 
                             lastPongAt = SystemClock.elapsedRealtime()
                             val msgType = pkt.data[2].toInt() and 0xFF
-                            if (!connected) {
+                            if (!connected && sessionCounter.get() == mySession) {
                                 connected = true
                                 listener.onStateChanged(
                                     ConnectionState.CONNECTED,
                                     "Wi-Fi Conectado: $targetLabel"
                                 )
                             }
-                            if (msgType == TYPE_FEEDBACK) {
+                            if (msgType == TYPE_FEEDBACK && sessionCounter.get() == mySession) {
                                 val fb = FeedbackPacket(
                                     largeMotor = pkt.data[3].toInt() and 0xFF,
                                     smallMotor = pkt.data[4].toInt() and 0xFF,
@@ -308,7 +320,7 @@ class WifiPcClient(
                         }
                     } catch (_: SocketTimeoutException) {
                     } catch (_: Throwable) {
-                        if (!running) break
+                        if (!running || sessionCounter.get() != mySession) break
                     }
                 }
             }, "WifiPcReceiver").apply {
@@ -319,14 +331,16 @@ class WifiPcClient(
             val snapshot = ControllerState()
             var lastSendMs = 0L
 
-            while (running && !sock.isClosed) {
+            while (running && sessionCounter.get() == mySession && !sock.isClosed) {
                 val now = SystemClock.elapsedRealtime()
                 if (!connected) {
                     if (now - startedAt > HANDSHAKE_TIMEOUT_MS) {
-                        listener.onStateChanged(
-                            ConnectionState.ERROR,
-                            "PC ($ip) não respondeu. Abra o DualSensePCBridge.exe e libere no Firewall."
-                        )
+                        if (sessionCounter.get() == mySession) {
+                            listener.onStateChanged(
+                                ConnectionState.ERROR,
+                                "PC ($ip) não respondeu. Abra o DualSensePCBridge.exe e libere no Firewall."
+                            )
+                        }
                         break
                     }
                     sendPacket(sock, pcAddr, port, TYPE_HELLO_PING, snapshot)
@@ -335,11 +349,13 @@ class WifiPcClient(
                 }
 
                 if (lastPongAt > 0L && (now - lastPongAt) > KEEP_ALIVE_TIMEOUT_MS) {
-                    listener.onStateChanged(
-                        ConnectionState.ERROR,
-                        "Conexão Wi-Fi com $targetLabel perdida."
-                    )
-                    connected = false
+                    if (sessionCounter.get() == mySession) {
+                        listener.onStateChanged(
+                            ConnectionState.ERROR,
+                            "Conexão Wi-Fi com $targetLabel perdida."
+                        )
+                        connected = false
+                    }
                     break
                 }
 
@@ -367,7 +383,7 @@ class WifiPcClient(
                     }
                 }
 
-                if (shouldSend && running && !sock.isClosed) {
+                if (shouldSend && running && sessionCounter.get() == mySession && !sock.isClosed) {
                     sendPacket(sock, pcAddr, port, TYPE_STATE, snapshot)
                     lastSendMs = SystemClock.elapsedRealtime()
                     if (!wasUrgent) {
@@ -376,23 +392,25 @@ class WifiPcClient(
                 }
             }
 
-            if (!sock.isClosed) {
+            if (!sock.isClosed && sessionCounter.get() == mySession) {
                 repeat(2) {
                     sendPacket(sock, pcAddr, port, TYPE_DISCONNECT, ControllerState())
                 }
             }
         } catch (t: Throwable) {
-            if (running) {
+            if (running && sessionCounter.get() == mySession) {
                 listener.onStateChanged(
                     ConnectionState.ERROR,
                     "Erro Wi-Fi: ${t.message ?: "verifique o IP"}"
                 )
             }
         } finally {
-            running = false
-            connected = false
             try { sock?.close() } catch (_: Throwable) {}
-            controlSocket = null
+            if (sessionCounter.get() == mySession) {
+                running = false
+                connected = false
+                controlSocket = null
+            }
         }
     }
 
@@ -439,6 +457,7 @@ class WifiPcClient(
     }
 
     private fun stopInternal(notifyDisconnected: Boolean) {
+        sessionCounter.incrementAndGet()
         running = false
         connected = false
         synchronized(stateLock) {

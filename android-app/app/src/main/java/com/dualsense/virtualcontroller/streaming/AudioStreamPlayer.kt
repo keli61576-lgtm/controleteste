@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 
 class AudioStreamPlayer {
 
@@ -31,6 +32,7 @@ class AudioStreamPlayer {
     private var audioTrack: AudioTrack? = null
 
     private val queue = ArrayBlockingQueue<ByteArray>(8)
+    private val sessionCounter = AtomicLong(0)
 
     @Volatile
     private var targetIp: String = ""
@@ -42,6 +44,7 @@ class AudioStreamPlayer {
         stop()
         if (ip.isBlank()) return
 
+        val mySession = sessionCounter.incrementAndGet()
         targetIp = ip.trim()
         targetPort = port
         queue.clear()
@@ -75,17 +78,17 @@ class AudioStreamPlayer {
         audioTrack = track
         track.play()
 
-        rxThread = Thread({ runReceiveLoop() }, "AudioRx").apply {
+        rxThread = Thread({ runReceiveLoop(mySession) }, "AudioRx").apply {
             isDaemon = true
             start()
         }
-        playThread = Thread({ runPlaybackLoop(track) }, "AudioPlay").apply {
+        playThread = Thread({ runPlaybackLoop(track, mySession) }, "AudioPlay").apply {
             isDaemon = true
             start()
         }
     }
 
-    private fun runReceiveLoop() {
+    private fun runReceiveLoop(mySession: Long) {
         var sock: DatagramSocket? = null
         try {
             val pcAddr = InetAddress.getByName(targetIp)
@@ -93,16 +96,20 @@ class AudioStreamPlayer {
                 soTimeout = 600
                 receiveBufferSize = 65536
             }
+            if (sessionCounter.get() != mySession || !running) {
+                try { sock.close() } catch (_: Throwable) {}
+                return
+            }
             socket = sock
 
             val subBytes = "AUDIO_SUB".toByteArray(StandardCharsets.UTF_8)
             sock.send(DatagramPacket(subBytes, subBytes.size, pcAddr, targetPort))
 
             keepAliveThread = Thread({
-                while (running && !sock.isClosed) {
+                while (running && sessionCounter.get() == mySession && !sock.isClosed) {
                     try {
                         Thread.sleep(1500)
-                        if (running && !sock.isClosed) {
+                        if (running && sessionCounter.get() == mySession && !sock.isClosed) {
                             sock.send(DatagramPacket(subBytes, subBytes.size, pcAddr, targetPort))
                         }
                     } catch (_: InterruptedException) {
@@ -116,10 +123,11 @@ class AudioStreamPlayer {
             }
 
             val buf = ByteArray(2048)
-            while (running && !sock.isClosed) {
+            while (running && sessionCounter.get() == mySession && !sock.isClosed) {
                 try {
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
+                    if (sessionCounter.get() != mySession) break
                     if (pkt.length >= PACKET_SIZE &&
                         pkt.data[0] == 'A'.code.toByte() &&
                         pkt.data[1] == 'U'.code.toByte() &&
@@ -136,37 +144,40 @@ class AudioStreamPlayer {
                     }
                 } catch (_: SocketTimeoutException) {
                 } catch (_: Throwable) {
-                    if (!running) break
+                    if (!running || sessionCounter.get() != mySession) break
                 }
             }
 
-            if (!sock.isClosed) {
+            if (!sock.isClosed && sessionCounter.get() == mySession) {
                 val unsub = "AUDIO_UNSUB".toByteArray(StandardCharsets.UTF_8)
                 try { sock.send(DatagramPacket(unsub, unsub.size, pcAddr, targetPort)) } catch (_: Throwable) {}
             }
         } catch (_: Throwable) {
         } finally {
             try { sock?.close() } catch (_: Throwable) {}
-            socket = null
+            if (sessionCounter.get() == mySession) {
+                socket = null
+            }
         }
     }
 
-    private fun runPlaybackLoop(track: AudioTrack) {
-        while (running && audioTrack === track) {
+    private fun runPlaybackLoop(track: AudioTrack, mySession: Long) {
+        while (running && sessionCounter.get() == mySession && audioTrack === track) {
             try {
                 val pcm = queue.take()
-                if (pcm.isEmpty() || !running || audioTrack !== track) break
+                if (pcm.isEmpty() || !running || sessionCounter.get() != mySession || audioTrack !== track) break
                 track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
             } catch (_: InterruptedException) {
                 break
             } catch (_: Throwable) {
-                if (!running || audioTrack !== track) break
+                if (!running || sessionCounter.get() != mySession || audioTrack !== track) break
                 SystemClock.sleep(10)
             }
         }
     }
 
     fun stop() {
+        sessionCounter.incrementAndGet()
         running = false
         queue.clear()
         queue.offer(ByteArray(0))

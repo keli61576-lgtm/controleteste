@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PS5 - Hub Inicial</title>
+<style>
+:root{
+  --bg1:#0a1a3a; --bg2:#050a1c; --text:#fff; --muted:#aab4cf;
+  --focus:#fff; --glass:rgba(255,255,255,.12);
+  --a:#1b6cff; --b:#0a2a6e;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;width:100%;overflow:hidden;user-select:none}
+body{font-family:"Segoe UI","Helvetica Neue",Roboto,Arial,sans-serif;color:var(--text);background:var(--bg2)}
+
+#bg{
+  position:fixed;inset:0;
+  background:
+    radial-gradient(ellipse at 70% 20%,var(--a),transparent 60%),
+    linear-gradient(160deg,var(--b),var(--bg2) 75%);
+  transition:background 600ms ease;
+}
+#heroImg{
+  position:fixed;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;
+  opacity:0;transition:opacity 450ms ease;pointer-events:none;
+}
+#heroImg.visible{opacity:.42}
+#bg::after{
+  content:"";position:absolute;inset:0;
+  background:
+    linear-gradient(to right,rgba(5,10,28,.88) 0%,rgba(5,10,28,.45) 55%,rgba(5,10,28,.25) 100%),
+    linear-gradient(to top,rgba(0,0,0,.80) 0%,transparent 60%);
+}
+
+.app{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;padding:24px 44px}
+
+/* Barra superior */
+header{display:flex;align-items:center;justify-content:space-between;height:52px;flex-shrink:0}
+nav.tabs{display:flex;gap:32px;margin-left:8px}
+.tab{
+  font-size:19px;color:var(--muted);padding:6px 2px;cursor:pointer;
+  border-bottom:3px solid transparent;background:none;border-top:0;border-left:0;border-right:0;
+  font-family:inherit;font-weight:500;transition:color 180ms ease;
+}
+.tab.on{color:var(--text);border-bottom-color:var(--text);font-weight:600}
+.tab:focus-visible,.icon:focus-visible,.card:focus-visible,.dock button:focus-visible{outline:3px solid var(--focus);outline-offset:4px}
+
+.right{display:flex;align-items:center;gap:14px}
+.icon{
+  position:relative;width:42px;height:42px;border-radius:50%;
+  background:var(--glass);border:1px solid rgba(255,255,255,.08);color:var(--text);
+  display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px);
+}
+.icon:active{transform:scale(.94);background:rgba(255,255,255,.22)}
+.icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.conn-dot{
+  position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;
+  background:#ff5c70;box-shadow:0 0 6px rgba(255,92,112,.7);
+}
+.conn-dot.on{background:#2ecc71;box-shadow:0 0 6px rgba(46,204,113,.8)}
+.conn-dot.wait{background:#f5a623;box-shadow:0 0 6px rgba(245,166,35,.8)}
+
+.user{
+  display:flex;align-items:center;gap:10px;background:var(--glass);
+  padding:4px 14px 4px 4px;border-radius:30px;font-size:14px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(8px);
+}
+.user:active{background:rgba(255,255,255,.2)}
+.avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#ff8a3d,#d4145a);flex-shrink:0}
+#pcLabel{max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+#clock{font-size:18px;font-variant-numeric:tabular-nums;font-weight:500}
+
+/* Views */
+.view{flex:1;min-height:0;display:none;flex-direction:column}
+.view.on{display:flex}
+
+/* Destaque Hero (aba Jogos) */
+.hero{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:0 12px 18px;max-width:740px}
+.hero h1{
+  font-size:48px;font-weight:600;letter-spacing:-.5px;line-height:1.06;
+  text-shadow:0 4px 24px rgba(0,0,0,.55);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.hero p{
+  margin:10px 0 18px;font-size:16px;color:#dfe6fa;max-width:560px;min-height:24px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.actions{display:flex;gap:12px;align-items:center}
+.btn{
+  height:48px;padding:0 32px;border-radius:24px;border:0;font:600 17px inherit;font-family:inherit;
+  cursor:pointer;background:var(--text);color:#000;transition:transform 140ms ease,opacity 140ms ease;
+}
+.btn:active{transform:scale(.96)}
+.btn.sec{background:var(--glass);color:var(--text);backdrop-filter:blur(8px);padding:0 22px;border:1px solid rgba(255,255,255,.1)}
+.btn:focus-visible{outline:3px solid var(--focus);outline-offset:4px}
+
+/* Fileira de jogos */
+.label{padding:0 12px 6px;font-size:15px;color:var(--muted);flex-shrink:0}
+.label b{color:var(--text);font-weight:600}
+.row{
+  display:flex;gap:16px;align-items:flex-end;padding:8px 12px 14px;
+  overflow-x:auto;scrollbar-width:none;scroll-behavior:smooth;flex-shrink:0;
+}
+.row::-webkit-scrollbar{display:none}
+.card{
+  flex:0 0 auto;width:108px;height:108px;border-radius:16px;border:0;cursor:pointer;
+  position:relative;color:#fff;overflow:hidden;background:#101a35;
+  transition:width 220ms ease,height 220ms ease,transform 220ms ease;
+  box-shadow:0 8px 24px rgba(0,0,0,.45);
+}
+.card img{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;
+}
+.card::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(to top,rgba(0,0,0,.78) 0%,transparent 55%);
+  opacity:.85;pointer-events:none;
+}
+.card span{
+  z-index:1;position:absolute;left:10px;right:10px;bottom:8px;
+  font:600 12.5px/1.2 "Segoe UI",Arial,sans-serif;text-align:left;
+  text-shadow:0 1px 6px rgba(0,0,0,.9);opacity:0;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.card.on{width:162px;height:162px;outline:3px solid var(--focus);outline-offset:3px}
+.card.on span{opacity:1}
+
+/* Dock inferior */
+.dock{display:flex;justify-content:center;gap:12px;padding-top:4px;flex-shrink:0;flex-wrap:wrap}
+.dock button{
+  background:var(--glass);border:1px solid rgba(255,255,255,.08);color:var(--text);
+  font:500 14px inherit;font-family:inherit;padding:9px 20px;border-radius:22px;
+  cursor:pointer;backdrop-filter:blur(8px);
+}
+.dock button:hover,.dock button:active{background:rgba(255,255,255,.22)}
+
+/* Aba Pastas e Adicionar Jogos */
+.folders-grid{
+  flex:1;min-height:0;display:grid;grid-template-columns:1fr 1.35fr;gap:18px;padding:12px 8px 6px;
+}
+.panel{
+  background:rgba(10,18,40,.65);border:1px solid rgba(255,255,255,.12);border-radius:18px;
+  padding:16px;display:flex;flex-direction:column;min-height:0;backdrop-filter:blur(12px);
+}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-shrink:0}
+.panel-head h2{font-size:17px;font-weight:600}
+.panel-sub{font-size:12.5px;color:var(--muted);margin-bottom:10px;flex-shrink:0}
+.list-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
+.list-scroll::-webkit-scrollbar{width:5px}
+.list-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:4px}
+
+.list-item{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
+  background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);
+  color:#fff;font-size:13.5px;cursor:pointer;text-align:left;width:100%;font-family:inherit;
+}
+.list-item:active{background:rgba(255,255,255,.18)}
+.list-item svg{width:18px;height:18px;flex-shrink:0;fill:none;stroke:#9cc0ff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.list-item.exe svg{stroke:#67e8a7}
+.list-item .txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip-btn{
+  background:rgba(255,255,255,.14);border:0;color:#fff;padding:7px 14px;border-radius:16px;
+  font:500 12.5px inherit;font-family:inherit;cursor:pointer;white-space:nowrap;
+}
+.chip-btn.primary{background:#fff;color:#000;font-weight:600}
+.chip-btn.danger{background:rgba(220,60,78,.28);color:#ffb3bc}
+.chip-btn:active{opacity:.8}
+
+.path-bar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-shrink:0}
+.path-input{
+  flex:1;min-width:0;height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(0,0,0,.35);color:#fff;padding:0 12px;font-size:13px;font-family:inherit;
+}
+
+/* Aba Biblioteca */
+.cat-bar{display:flex;gap:8px;overflow-x:auto;padding:10px 8px 12px;flex-shrink:0;scrollbar-width:none}
+.cat-bar::-webkit-scrollbar{display:none}
+.cat-pill{
+  flex:0 0 auto;background:var(--glass);border:1px solid rgba(255,255,255,.08);color:var(--muted);
+  padding:7px 16px;border-radius:20px;font:500 13px inherit;font-family:inherit;cursor:pointer;
+}
+.cat-pill.on{background:#fff;color:#000;font-weight:600}
+.lib-grid{
+  flex:1;min-height:0;overflow-y:auto;padding:4px 8px 16px;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px;align-content:start;
+}
+.grid-card{
+  aspect-ratio:1/1;border-radius:16px;border:1px solid rgba(255,255,255,.12);
+  overflow:hidden;position:relative;cursor:pointer;background:#101a35;color:#fff;padding:0;
+}
+.grid-card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.grid-card::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.85),transparent 55%)}
+.grid-card span{
+  position:absolute;left:10px;right:10px;bottom:8px;z-index:1;
+  font:600 13px/1.2 "Segoe UI",Arial,sans-serif;text-align:left;
+}
+
+/* Modais PS5 */
+.modal-backdrop{
+  position:fixed;inset:0;z-index:20;background:rgba(3,7,18,.72);backdrop-filter:blur(10px);
+  display:none;align-items:center;justify-content:center;padding:20px;
+}
+.modal-backdrop.open{display:flex}
+.modal{
+  width:100%;max-width:460px;background:rgba(16,25,52,.94);border:1px solid rgba(255,255,255,.16);
+  border-radius:22px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.65);
+}
+.modal h3{font-size:20px;font-weight:600;margin-bottom:6px}
+.modal p.sub{font-size:13.5px;color:var(--muted);margin-bottom:16px;word-break:break-word}
+.field-label{display:block;font-size:12.5px;color:var(--muted);margin:10px 0 5px}
+.field{
+  width:100%;height:40px;border-radius:12px;border:1px solid rgba(255,255,255,.18);
+  background:rgba(0,0,0,.35);color:#fff;padding:0 12px;font-size:14px;font-family:inherit;
+}
+.modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px;flex-wrap:wrap}
+
+/* Overlay de inicializacao */
+.launch-overlay{
+  position:fixed;inset:0;z-index:30;background:rgba(4,9,24,.88);backdrop-filter:blur(14px);
+  display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+}
+.launch-overlay.open{display:flex}
+.spinner{
+  width:42px;height:42px;border-radius:50%;border:3px solid rgba(255,255,255,.2);
+  border-top-color:#fff;animation:spin .8s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.toast{
+  position:fixed;top:18px;left:50%;transform:translateX(-50%) translateY(-16px);
+  z-index:40;background:rgba(255,255,255,.94);color:#000;font:600 13.5px inherit;
+  padding:9px 20px;border-radius:22px;opacity:0;pointer-events:none;
+  transition:opacity 200ms ease,transform 200ms ease;box-shadow:0 8px 24px rgba(0,0,0,.4);
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* Responsivo para celulares em paisagem */
+@media (max-height:480px){
+  .app{padding:14px 26px}
+  header{height:44px}
+  .tab{font-size:16px}
+  .icon{width:36px;height:36px}
+  .icon svg{width:18px;height:18px}
+  .hero{padding:0 8px 10px}
+  .hero h1{font-size:34px}
+  .hero p{margin:6px 0 12px;font-size:14px;min-height:20px}
+  .btn{height:42px;padding:0 26px;font-size:15px}
+  .card{width:88px;height:88px;border-radius:14px}
+  .card.on{width:128px;height:128px}
+  .row{gap:12px;padding:6px 8px 10px}
+  .dock button{padding:7px 16px;font-size:13px}
+}
+@media (max-width:720px){
+  .app{padding:14px 16px}
+  .hero h1{font-size:32px}
+  nav.tabs{gap:18px;margin-left:0}
+  #clock{display:none}
+  .folders-grid{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<img id="heroImg" alt="">
+<div class="app">
+  <header>
+    <nav class="tabs" role="tablist">
+      <button class="tab on" role="tab" data-tab="jogos">Jogos</button>
+      <button class="tab" role="tab" data-tab="pastas">Pastas</button>
+      <button class="tab" role="tab" data-tab="biblioteca">Biblioteca</button>
+    </nav>
+    <div class="right">
+      <button class="icon" id="btnSearch" aria-label="Pesquisar">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      </button>
+      <button class="icon" id="btnRefresh" aria-label="Atualizar biblioteca">
+        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+      </button>
+      <button class="icon" id="btnSettings" aria-label="Configurações">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
+      </button>
+      <button class="icon" id="btnWifi" aria-label="Conectar PC">
+        <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M8.5 16.05a6 6 0 0 1 7 0"/><path d="M12 20h.01"/></svg>
+        <span class="conn-dot" id="connDot"></span>
+      </button>
+      <div class="user" id="userPill"><div class="avatar"></div><span id="pcLabel">Conectar PC</span></div>
+      <div id="clock">00:00</div>
+    </div>
+  </header>
+
+  <!-- ABA JOGOS (Design exato PS5 Inicial) -->
+  <div class="view on" id="view-jogos">
+    <section class="hero" aria-live="polite">
+      <h1 id="title">PS5 PC Hub</h1>
+      <p id="desc">Conecte seu PC pelo Wi-Fi e adicione os jogos ou pastas para iniciar com um toque.</p>
+      <div class="actions">
+        <button class="btn" id="play">Conectar PC</button>
+        <button class="btn sec" id="btnMore" aria-label="Mais opções">•••</button>
+      </div>
+    </section>
+
+    <div class="label">Biblioteca de jogos · <b id="count">0 jogos</b></div>
+    <div class="row" id="row" role="listbox" aria-label="Jogos"></div>
+
+    <div class="dock">
+      <button id="dockAddExe">Adicionar .exe</button>
+      <button id="dockFolders">Pastas de Jogos</button>
+      <button id="dockSteam">Importar Steam</button>
+      <button id="dockDesktop">Tela do PC</button>
+      <button id="dockCtrl">Só Controle</button>
+    </div>
+  </div>
+
+  <!-- ABA PASTAS (Gerenciador de multiplos caminhos e executaveis do PC) -->
+  <div class="view" id="view-pastas">
+    <div class="folders-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Pastas Monitoradas</h2>
+          <button class="chip-btn" id="btnRescanFolders">Reescanear</button>
+        </div>
+        <div class="panel-sub">Adicione varios caminhos de pastas do PC. Novos jogos aparecem automaticamente no menu.</div>
+        <div class="list-scroll" id="watchFoldersList"></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-shrink:0">
+          <button class="chip-btn primary" id="btnSteamInFolders">Importar Biblioteca Steam</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Explorador do PC</h2>
+          <div style="display:flex;gap:8px">
+            <button class="chip-btn" id="btnBrowseUp">Voltar</button>
+            <button class="chip-btn primary" id="btnAddCurrentFolder">Adicionar Pasta Atual</button>
+          </div>
+        </div>
+        <div class="path-bar">
+          <input class="path-input" id="manualPathInput" placeholder="C:\Jogos\MeuJogo.exe ou C:\Jogos">
+          <button class="chip-btn" id="btnOpenManualPath">Abrir</button>
+          <button class="chip-btn primary" id="btnSaveManualExe">Adicionar .exe</button>
+        </div>
+        <div class="list-scroll" id="browseList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ABA BIBLIOTECA COMPLETA -->
+  <div class="view" id="view-biblioteca">
+    <div class="cat-bar" id="catBar"></div>
+    <div class="lib-grid" id="libGrid"></div>
+  </div>
+</div>
+
+<!-- Modal Mais Opcoes -->
+<div class="modal-backdrop" id="moreModal">
+  <div class="modal">
+    <h3 id="moreTitle">Opções do Jogo</h3>
+    <p class="sub" id="morePath"></p>
+    <div class="modal-actions" style="justify-content:flex-start">
+      <button class="chip-btn primary" id="moreLaunch">Jogar</button>
+      <button class="chip-btn" id="moreDesktop">Abrir Tela do PC</button>
+      <button class="chip-btn danger" id="moreDelete">Remover da Biblioteca</button>
+      <button class="chip-btn" id="moreClose">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Adicionar Jogo (.exe) -->
+<div class="modal-backdrop" id="addExeModal">
+  <div class="modal">
+    <h3>Adicionar Jogo ao Hub</h3>
+    <p class="sub" id="addExePathPreview"></p>
+    <label class="field-label" for="addExeName">Nome do Jogo</label>
+    <input class="field" id="addExeName" placeholder="Ex: Cyberpunk 2077">
+    <label class="field-label" for="addExeCat">Categoria</label>
+    <select class="field" id="addExeCat">
+      <option value="Ação">Ação</option>
+      <option value="Corrida">Corrida</option>
+      <option value="RPG">RPG</option>
+      <option value="Esportes">Esportes</option>
+      <option value="Online">Online</option>
+      <option value="Tiro">Tiro</option>
+      <option value="Aventura">Aventura</option>
+      <option value="Outros">Outros</option>
+    </select>
+    <div class="modal-actions">
+      <button class="chip-btn" id="addExeCancel">Cancelar</button>
+      <button class="chip-btn primary" id="addExeConfirm">Salvar Jogo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Pesquisar -->
+<div class="modal-backdrop" id="searchModal">
+  <div class="modal">
+    <h3>Pesquisar Jogo</h3>
+    <input class="field" id="searchInput" placeholder="Digite o nome do jogo...">
+    <div class="list-scroll" id="searchResults" style="max-height:180px;margin-top:10px"></div>
+    <div class="modal-actions">
+      <button class="chip-btn" id="searchClose">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Overlay Carregando -->
+<div class="launch-overlay" id="launchOverlay">
+  <div class="spinner"></div>
+  <h2 id="launchTitle" style="font-size:22px;font-weight:600">Iniciando jogo...</h2>
+  <p style="font-size:14px;color:var(--muted)">Preparando tela do PC e controles PS5...</p>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const PALETTE = [
+  ["#1fb5a0","#0a3a5c"],
+  ["#2fb6ff","#0b4a8a"],
+  ["#d83fa6","#2a0f4a"],
+  ["#ff7a3d","#3a1a4a"],
+  ["#c9a46b","#4a3a2a"],
+  ["#d83a3a","#12121c"],
+  ["#1b6cff","#0a2a6e"],
+  ["#4d9bff","#14285a"]
+];
+
+const state = {
+  pcIp: "",
+  hubPort: 45824,
+  pcName: "",
+  connected: false,
+  statusText: "Desconectado",
+  games: [],
+  watchFolders: [],
+  cur: 0,
+  tab: "jogos",
+  catFilter: "Todos",
+  browseCurrentPath: "",
+  browseParentPath: null,
+  browseEntries: [],
+  pendingExePath: ""
+};
+
+const $ = s => document.querySelector(s);
+const row = $("#row");
+
+function hashPalette(name){
+  let h = 0;
+  for(let i=0;i<name.length;i++) h = ((h<<5)-h + name.charCodeAt(i))|0;
+  return PALETTE[Math.abs(h) % PALETTE.length];
+}
+
+function escapeHtml(s){
+  return String(s||"").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function showToast(msg){
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(showToast._tm);
+  showToast._tm = setTimeout(() => t.classList.remove("show"), 2500);
+}
+
+function bridge(){
+  return window.AndroidHub || null;
+}
+
+function setTab(name){
+  state.tab = name;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === name));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "view-"+name));
+  if(name === "pastas" && state.pcIp){
+    bridge()?.onBrowsePc(state.browseCurrentPath || "");
+  }
+  if(name === "biblioteca"){
+    renderLibraryTab();
+  }
+}
+
+document.querySelectorAll(".tab").forEach(t => {
+  t.addEventListener("click", () => setTab(t.dataset.tab));
+});
+
+function renderGames(){
+  const keepId = state.games[state.cur]?.id || null;
+  row.innerHTML = "";
+  if(!state.games.length){
+    $("#count").textContent = "0 jogos";
+    updateHero();
+    return;
+  }
+  if(keepId){
+    const idx = state.games.findIndex(g => g.id === keepId);
+    state.cur = idx >= 0 ? idx : 0;
+  } else {
+    state.cur = 0;
+  }
+
+  state.games.forEach((g, i) => {
+    const pal = hashPalette(g.name);
+    const c = document.createElement("button");
+    c.className = "card";
+    c.role = "option";
+    c.style.background = `linear-gradient(145deg,${pal[0]},${pal[1]})`;
+
+    if(state.pcIp){
+      const img = document.createElement("img");
+      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+      img.onerror = () => img.remove();
+      c.appendChild(img);
+    }
+    const span = document.createElement("span");
+    span.textContent = g.name;
+    c.appendChild(span);
+
+    c.addEventListener("click", () => {
+      if(state.cur === i){
+        launchSelected();
+      } else {
+        select(i);
+      }
+    });
+    c.addEventListener("focus", () => select(i, false));
+    row.appendChild(c);
+  });
+
+  $("#count").textContent = state.games.length + (state.games.length === 1 ? " jogo" : " jogos");
+  select(state.cur, false);
+}
+
+function select(i, focus = false){
+  if(!state.games.length){
+    updateHero();
+    return;
+  }
+  state.cur = Math.max(0, Math.min(state.games.length - 1, i));
+  const cards = row.children;
+  [...cards].forEach((c, k) => c.classList.toggle("on", k === state.cur));
+  cards[state.cur]?.scrollIntoView({inline:"center",block:"nearest"});
+  if(focus && document.activeElement !== cards[state.cur]){
+    cards[state.cur]?.focus({preventScroll:true});
+  }
+  updateHero();
+}
+
+function updateHero(){
+  const heroImg = $("#heroImg");
+  if(!state.games.length){
+    $("#title").textContent = state.connected ? "Biblioteca vazia" : "PS5 PC Hub";
+    $("#desc").textContent = state.connected
+      ? "Toque em Adicionar .exe ou Pastas de Jogos para escolher os executáveis do seu PC."
+      : "Conecte ao DualSensePCBridge no PC pelo Wi-Fi para ver e iniciar seus jogos.";
+    $("#play").textContent = state.pcIp ? "Adicionar Jogo" : "Conectar PC";
+    heroImg.classList.remove("visible");
+    heroImg.removeAttribute("src");
+    document.documentElement.style.setProperty("--a","#1b6cff");
+    document.documentElement.style.setProperty("--b","#0a2a6e");
+    return;
+  }
+
+  const g = state.games[state.cur];
+  const pal = hashPalette(g.name);
+  document.documentElement.style.setProperty("--a", pal[0]);
+  document.documentElement.style.setProperty("--b", pal[1]);
+  $("#title").textContent = g.name;
+  $("#desc").textContent = `${g.category}  |  ${g.source}  |  ${g.exePath}`;
+  $("#play").textContent = "Jogar";
+
+  if(state.pcIp && (g.hasHero || g.hasCover)){
+    const url = g.hasHero
+      ? `http://${state.pcIp}:${state.hubPort}/api/hero/${encodeURIComponent(g.id)}`
+      : `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+    heroImg.onload = () => heroImg.classList.add("visible");
+    heroImg.onerror = () => heroImg.classList.remove("visible");
+    heroImg.src = url;
+  } else {
+    heroImg.classList.remove("visible");
+    heroImg.removeAttribute("src");
+  }
+}
+
+function launchSelected(){
+  if(!state.pcIp){
+    bridge()?.onConnectPcClicked();
+    return;
+  }
+  if(!state.games.length){
+    setTab("pastas");
+    return;
+  }
+  const g = state.games[state.cur];
+  bridge()?.onLaunchGame(g.id, g.name);
+}
+
+$("#play").addEventListener("click", launchSelected);
+$("#btnSearch").addEventListener("click", () => {
+  if(!state.games.length){ showToast("Nenhum jogo na biblioteca"); return; }
+  $("#searchInput").value = "";
+  renderSearchResults("");
+  $("#searchModal").classList.add("open");
+  $("#searchInput").focus();
+});
+$("#btnRefresh").addEventListener("click", () => bridge()?.onRefreshClicked());
+$("#btnSettings").addEventListener("click", () => bridge()?.onSettingsClicked());
+$("#btnWifi").addEventListener("click", () => bridge()?.onConnectPcClicked());
+$("#userPill").addEventListener("click", () => bridge()?.onConnectPcClicked());
+
+$("#dockAddExe").addEventListener("click", () => {
+  if(!state.pcIp){ bridge()?.onConnectPcClicked(); return; }
+  setTab("pastas");
+});
+$("#dockFolders").addEventListener("click", () => {
+  if(!state.pcIp){ bridge()?.onConnectPcClicked(); return; }
+  setTab("pastas");
+});
+$("#dockSteam").addEventListener("click", () => bridge()?.onScanSteamClicked());
+$("#dockDesktop").addEventListener("click", () => bridge()?.onOpenDesktopStreamClicked());
+$("#dockCtrl").addEventListener("click", () => bridge()?.onOpenControllerOnlyClicked());
+
+/* Mais Opcoes */
+$("#btnMore").addEventListener("click", () => {
+  if(!state.games.length){
+    bridge()?.onOpenDesktopStreamClicked();
+    return;
+  }
+  const g = state.games[state.cur];
+  $("#moreTitle").textContent = g.name;
+  $("#morePath").textContent = g.exePath;
+  $("#moreModal").classList.add("open");
+});
+$("#moreClose").addEventListener("click", () => $("#moreModal").classList.remove("open"));
+$("#moreLaunch").addEventListener("click", () => { $("#moreModal").classList.remove("open"); launchSelected(); });
+$("#moreDesktop").addEventListener("click", () => { $("#moreModal").classList.remove("open"); bridge()?.onOpenDesktopStreamClicked(); });
+$("#moreDelete").addEventListener("click", () => {
+  $("#moreModal").classList.remove("open");
+  const g = state.games[state.cur];
+  if(g) bridge()?.onDeleteGame(g.id, g.name);
+});
+
+/* Pesquisa */
+function renderSearchResults(q){
+  const list = $("#searchResults");
+  list.innerHTML = "";
+  const term = q.trim().toLowerCase();
+  state.games.forEach((g, idx) => {
+    if(term && !g.name.toLowerCase().includes(term)) return;
+    const btn = document.createElement("button");
+    btn.className = "list-item";
+    btn.innerHTML = `<span class="txt">${escapeHtml(g.name)}</span><span style="color:var(--muted);font-size:12px">${escapeHtml(g.category)}</span>`;
+    btn.addEventListener("click", () => {
+      $("#searchModal").classList.remove("open");
+      setTab("jogos");
+      select(idx);
+    });
+    list.appendChild(btn);
+  });
+}
+$("#searchInput").addEventListener("input", e => renderSearchResults(e.target.value));
+$("#searchClose").addEventListener("click", () => $("#searchModal").classList.remove("open"));
+
+/* Pastas Monitoradas & Explorador */
+function renderFoldersTab(){
+  const wf = $("#watchFoldersList");
+  wf.innerHTML = "";
+  if(!state.watchFolders.length){
+    wf.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 0">Nenhuma pasta monitorada ainda. Navegue ao lado e toque em Adicionar Pasta Atual.</div>';
+  } else {
+    state.watchFolders.forEach(folder => {
+      const rowEl = document.createElement("div");
+      rowEl.className = "list-item";
+      rowEl.innerHTML = `
+        <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span class="txt" title="${escapeHtml(folder)}">${escapeHtml(folder)}</span>
+      `;
+      const del = document.createElement("button");
+      del.className = "chip-btn danger";
+      del.textContent = "Remover";
+      del.addEventListener("click", () => bridge()?.onRemoveWatchFolder(folder));
+      rowEl.appendChild(del);
+      wf.appendChild(rowEl);
+    });
+  }
+}
+
+function renderBrowseList(){
+  const bl = $("#browseList");
+  bl.innerHTML = "";
+  $("#manualPathInput").value = state.browseCurrentPath || "";
+  if(!state.pcIp){
+    bl.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px">Conecte ao PC primeiro.</div>';
+    return;
+  }
+  if(!state.browseEntries.length){
+    bl.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px">Nenhum executável ou subpasta neste diretório.</div>';
+    return;
+  }
+  state.browseEntries.forEach(entry => {
+    const btn = document.createElement("button");
+    btn.className = "list-item " + (entry.isDir ? "dir" : "exe");
+    const iconSvg = entry.isDir
+      ? '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>';
+    btn.innerHTML = `${iconSvg}<span class="txt">${escapeHtml(entry.name)}</span>`;
+    btn.addEventListener("click", () => {
+      if(entry.isDir){
+        bridge()?.onBrowsePc(entry.fullPath);
+      } else {
+        openAddExeModal(entry.fullPath, entry.name);
+      }
+    });
+    bl.appendChild(btn);
+  });
+}
+
+function openAddExeModal(fullPath, fileName){
+  state.pendingExePath = fullPath;
+  const cleanName = (fileName || fullPath.split(/[/\\]/).pop() || "")
+    .replace(/\.(exe|lnk|bat)$/i, "");
+  $("#addExePathPreview").textContent = fullPath;
+  $("#addExeName").value = cleanName;
+  $("#addExeModal").classList.add("open");
+}
+
+$("#addExeCancel").addEventListener("click", () => $("#addExeModal").classList.remove("open"));
+$("#addExeConfirm").addEventListener("click", () => {
+  const name = $("#addExeName").value.trim();
+  const cat = $("#addExeCat").value || "Ação";
+  if(!state.pendingExePath) return;
+  $("#addExeModal").classList.remove("open");
+  bridge()?.onAddManualGame(name, state.pendingExePath, cat);
+});
+
+$("#btnBrowseUp").addEventListener("click", () => {
+  const target = state.browseParentPath === null || state.browseParentPath === undefined ? "" : state.browseParentPath;
+  bridge()?.onBrowsePc(target);
+});
+$("#btnAddCurrentFolder").addEventListener("click", () => {
+  const path = ($("#manualPathInput").value || state.browseCurrentPath || "").trim();
+  if(!path){ showToast("Entre em uma pasta primeiro"); return; }
+  bridge()?.onAddWatchFolder(path);
+});
+$("#btnOpenManualPath").addEventListener("click", () => {
+  const path = $("#manualPathInput").value.trim();
+  bridge()?.onBrowsePc(path);
+});
+$("#btnSaveManualExe").addEventListener("click", () => {
+  const path = $("#manualPathInput").value.trim();
+  if(!path){ showToast("Digite o caminho do .exe"); return; }
+  openAddExeModal(path, "");
+});
+$("#btnRescanFolders").addEventListener("click", () => bridge()?.onRescanFolders());
+$("#btnSteamInFolders").addEventListener("click", () => bridge()?.onScanSteamClicked());
+
+/* Aba Biblioteca */
+function renderLibraryTab(){
+  const cats = ["Todos", ...new Set(state.games.map(g => g.category).filter(Boolean))];
+  const bar = $("#catBar");
+  bar.innerHTML = "";
+  cats.forEach(c => {
+    const p = document.createElement("button");
+    p.className = "cat-pill" + (state.catFilter === c ? " on" : "");
+    p.textContent = c;
+    p.addEventListener("click", () => { state.catFilter = c; renderLibraryTab(); });
+    bar.appendChild(p);
+  });
+
+  const grid = $("#libGrid");
+  grid.innerHTML = "";
+  const list = state.catFilter === "Todos" ? state.games : state.games.filter(g => g.category === state.catFilter);
+  if(!list.length){
+    grid.innerHTML = '<div style="color:var(--muted);padding:12px">Nenhum jogo nesta categoria.</div>';
+    return;
+  }
+  list.forEach(g => {
+    const pal = hashPalette(g.name);
+    const card = document.createElement("button");
+    card.className = "grid-card";
+    card.style.background = `linear-gradient(145deg,${pal[0]},${pal[1]})`;
+    if(state.pcIp){
+      const img = document.createElement("img");
+      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+      img.onerror = () => img.remove();
+      card.appendChild(img);
+    }
+    const sp = document.createElement("span");
+    sp.textContent = g.name;
+    card.appendChild(sp);
+    card.addEventListener("click", () => {
+      const idx = state.games.findIndex(x => x.id === g.id);
+      if(idx >= 0) state.cur = idx;
+      setTab("jogos");
+      select(state.cur);
+    });
+    grid.appendChild(card);
+  });
+}
+
+document.addEventListener("keydown", e => {
+  if(state.tab !== "jogos") return;
+  if(e.key === "ArrowRight"){ select(state.cur + 1); e.preventDefault(); }
+  if(e.key === "ArrowLeft"){ select(state.cur - 1); e.preventDefault(); }
+});
+
+function tick(){
+  const d = new Date();
+  $("#clock").textContent = d.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+}
+tick();
+setInterval(tick, 30000);
+
+window.Ps5Hub = {
+  setConnection(ip, hubPort, pcName, connState, statusText){
+    state.pcIp = ip || "";
+    state.hubPort = hubPort || 45824;
+    if(pcName) state.pcName = pcName;
+    state.connected = connState === "CONNECTED";
+    state.statusText = statusText || "";
+
+    const dot = $("#connDot");
+    dot.classList.remove("on","wait");
+    if(connState === "CONNECTED") dot.classList.add("on");
+    else if(connState === "CONNECTING") dot.classList.add("wait");
+
+    const label = state.connected
+      ? (state.pcName || state.pcIp || "PC Conectado")
+      : (connState === "CONNECTING" ? "Conectando..." : (state.pcIp || "Conectar PC"));
+    $("#pcLabel").textContent = label;
+    updateHero();
+  },
+  setLibrary(rawJson){
+    try{
+      const data = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+      if(data.pcName) state.pcName = data.pcName;
+      state.watchFolders = Array.isArray(data.watchFolders) ? data.watchFolders : [];
+      state.games = Array.isArray(data.games) ? data.games : [];
+      if(state.connected){
+        $("#pcLabel").textContent = state.pcName || state.pcIp || "PC Conectado";
+      }
+      renderGames();
+      renderFoldersTab();
+      if(state.tab === "biblioteca") renderLibraryTab();
+    }catch(e){}
+  },
+  setBrowseResult(rawJson){
+    try{
+      const data = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+      state.browseCurrentPath = data.currentPath || "";
+      state.browseParentPath = data.parentPath === undefined ? null : data.parentPath;
+      state.browseEntries = Array.isArray(data.entries) ? data.entries : [];
+      renderBrowseList();
+    }catch(e){}
+  },
+  showLaunching(gameName){
+    $("#launchTitle").textContent = "Iniciando " + (gameName || "jogo") + "...";
+    $("#launchOverlay").classList.add("open");
+  },
+  hideLaunching(){
+    $("#launchOverlay").classList.remove("open");
+  },
+  showToast
+};
+</script>
+</body>
+</html>
