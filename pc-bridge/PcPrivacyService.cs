@@ -12,6 +12,7 @@ public sealed class PcPrivacyService : IDisposable
     private readonly Control _uiDispatcher;
     private BlackoutOverlayForm? _overlay;
     private System.Windows.Forms.Timer? _blackoutDelayTimer;
+    private System.Windows.Forms.Timer? _topMostKeepAliveTimer;
     private bool _streamingActive;
     private bool _blackoutEnabled = true;
     private bool _muteEnabled = true;
@@ -42,7 +43,7 @@ public sealed class PcPrivacyService : IDisposable
         }
     }
 
-    public bool IsBlackoutVisible => _overlay != null && !_overlay.IsDisposed && _overlay.Visible;
+    public bool IsBlackoutVisible => _overlay != null && !_overlay.IsDisposed && _overlay.IsShown;
 
     public event Action<string>? StatusChanged;
 
@@ -100,7 +101,7 @@ public sealed class PcPrivacyService : IDisposable
 
         if (show)
         {
-            if (_overlay != null && !_overlay.IsDisposed && _overlay.Visible)
+            if (IsBlackoutVisible)
             {
                 return;
             }
@@ -142,12 +143,25 @@ public sealed class PcPrivacyService : IDisposable
             }
             _overlay = form;
         }
+        if (_topMostKeepAliveTimer == null)
+        {
+            _topMostKeepAliveTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            _topMostKeepAliveTimer.Tick += (_, _) =>
+            {
+                if (!_disposed && _streamingActive && _blackoutEnabled && _overlay != null && !_overlay.IsDisposed)
+                {
+                    _overlay.BringToTopMost();
+                }
+            };
+        }
+        _topMostKeepAliveTimer.Start();
         DimMonitorBrightnessAsync();
     }
 
     private void CloseOverlay()
     {
         _blackoutDelayTimer?.Stop();
+        _topMostKeepAliveTimer?.Stop();
         if (_overlay != null)
         {
             try
@@ -282,6 +296,8 @@ public sealed class PcPrivacyService : IDisposable
         AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         try { _blackoutDelayTimer?.Stop(); _blackoutDelayTimer?.Dispose(); } catch { }
         _blackoutDelayTimer = null;
+        try { _topMostKeepAliveTimer?.Stop(); _topMostKeepAliveTimer?.Dispose(); } catch { }
+        _topMostKeepAliveTimer = null;
         RestoreAll();
     }
 
@@ -293,16 +309,30 @@ public sealed class PcPrivacyService : IDisposable
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WM_NCHITTEST = 0x0084;
         private const int HTTRANSPARENT = -1;
-        private const int SW_SHOWNOACTIVATE = 4;
+        private const uint LWA_ALPHA = 0x00000002;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
         private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        private static readonly IntPtr HWND_TOPMOST = new(-1);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int x,
+            int y,
+            int cx,
+            int cy,
+            uint uFlags);
 
         public bool AffinitySucceeded { get; private set; }
+        public bool IsShown { get; private set; }
 
         public BlackoutOverlayForm()
         {
@@ -329,15 +359,39 @@ public sealed class PcPrivacyService : IDisposable
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA);
             AffinitySucceeded = SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.FillRectangle(Brushes.Black, ClientRectangle);
         }
 
         public bool ShowWithoutFocus()
         {
             CreateHandle();
             if (!AffinitySucceeded) return false;
-            ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA);
+            BringToTopMost();
+            IsShown = true;
             return true;
+        }
+
+        public void BringToTopMost()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            Rectangle b = SystemInformation.VirtualScreen;
+            SetWindowPos(
+                Handle,
+                HWND_TOPMOST,
+                b.Left,
+                b.Top,
+                b.Width,
+                b.Height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            );
+            Invalidate();
         }
 
         protected override void WndProc(ref Message m)
