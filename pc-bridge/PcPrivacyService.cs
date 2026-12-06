@@ -106,7 +106,7 @@ public sealed class PcPrivacyService : IDisposable
             }
             if (_blackoutDelayTimer == null)
             {
-                _blackoutDelayTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+                _blackoutDelayTimer = new System.Windows.Forms.Timer { Interval = 400 };
                 _blackoutDelayTimer.Tick += (_, _) =>
                 {
                     _blackoutDelayTimer?.Stop();

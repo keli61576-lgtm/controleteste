@@ -411,6 +411,7 @@ public sealed class MainForm : Form
             _wifiStatusLabel.ForeColor = _wifi.IsClientConnected
                 ? Color.FromArgb(46, 204, 113)
                 : Color.FromArgb(120, 215, 255);
+            UpdatePrivacyState();
         });
 
         _video.StatusChanged += msg => BeginInvoke(() =>
@@ -420,7 +421,7 @@ public sealed class MainForm : Form
                 ? Color.FromArgb(46, 204, 113)
                 : Color.FromArgb(165, 220, 190);
         });
-        _video.StreamingStateChanged += active => BeginInvoke(() => _privacy.SetStreamingActive(active));
+        _video.StreamingStateChanged += _ => BeginInvoke(UpdatePrivacyState);
         _privacy.StatusChanged += msg => BeginInvoke(() => _streamStatusLabel.Text = msg);
 
         _audio.StatusChanged += msg => BeginInvoke(() =>
@@ -477,6 +478,12 @@ public sealed class MainForm : Form
             _hubServer.Start();
             _bluetooth.Start();
         };
+    }
+
+    private void UpdatePrivacyState()
+    {
+        bool active = _wifi.IsClientConnected || _video.IsStreaming;
+        _privacy.SetStreamingActive(active);
     }
 
     private void ApplyStreamConfig()

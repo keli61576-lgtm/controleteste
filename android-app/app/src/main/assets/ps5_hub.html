@@ -76,7 +76,7 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
 .view.on{display:flex}
 
 /* Destaque Hero (aba Jogos) */
-.hero{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:0 12px 18px;max-width:740px}
+.hero{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:0 12px 12px;max-width:740px}
 .hero h1{
   font-size:48px;font-weight:600;letter-spacing:-.5px;line-height:1.06;
   text-shadow:0 4px 24px rgba(0,0,0,.55);
@@ -92,27 +92,24 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
   cursor:pointer;background:var(--text);color:#000;transition:transform 140ms ease,opacity 140ms ease;
 }
 .btn:active{transform:scale(.96)}
-.btn.sec{background:var(--glass);color:var(--text);backdrop-filter:blur(8px);padding:0 22px;border:1px solid rgba(255,255,255,.1)}
 .btn:focus-visible{outline:3px solid var(--focus);outline-offset:4px}
 
-/* Fileira de jogos */
-.label{padding:0 12px 6px;font-size:15px;color:var(--muted);flex-shrink:0}
-.label b{color:var(--text);font-weight:600}
+/* Fileira de jogos ancorada na parte inferior */
 .row{
-  display:flex;gap:16px;align-items:flex-end;padding:8px 12px 14px;
+  display:flex;gap:16px;align-items:flex-end;padding:8px 12px 6px;
   overflow-x:auto;scrollbar-width:none;scroll-behavior:smooth;flex-shrink:0;
 }
 .row::-webkit-scrollbar{display:none}
 .card{
   flex:0 0 auto;width:108px;height:108px;border-radius:16px;border:0;cursor:pointer;
-  position:relative;color:#fff;overflow:hidden;background:#101a35;
+  position:relative;color:#fff;overflow:hidden;background:#0a1224;
   transition:width 220ms ease,height 220ms ease,transform 220ms ease;
   box-shadow:0 8px 24px rgba(0,0,0,.45);
 }
 .card img{
   position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;
 }
-.card::after{
+.card.no-img::after{
   content:"";position:absolute;inset:0;
   background:linear-gradient(to top,rgba(0,0,0,.78) 0%,transparent 55%);
   opacity:.85;pointer-events:none;
@@ -120,20 +117,12 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
 .card span{
   z-index:1;position:absolute;left:10px;right:10px;bottom:8px;
   font:600 12.5px/1.2 "Segoe UI",Arial,sans-serif;text-align:left;
-  text-shadow:0 1px 6px rgba(0,0,0,.9);opacity:0;
+  text-shadow:0 2px 8px rgba(0,0,0,.95),0 0 4px rgba(0,0,0,.95);opacity:0;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
 }
 .card.on{width:162px;height:162px;outline:3px solid var(--focus);outline-offset:3px}
 .card.on span{opacity:1}
-
-/* Dock inferior */
-.dock{display:flex;justify-content:center;gap:12px;padding-top:4px;flex-shrink:0;flex-wrap:wrap}
-.dock button{
-  background:var(--glass);border:1px solid rgba(255,255,255,.08);color:var(--text);
-  font:500 14px inherit;font-family:inherit;padding:9px 20px;border-radius:22px;
-  cursor:pointer;backdrop-filter:blur(8px);
-}
-.dock button:hover,.dock button:active{background:rgba(255,255,255,.22)}
+.card.has-img.on span{opacity:0}
 
 /* Aba Pastas e Adicionar Jogos */
 .folders-grid{
@@ -242,14 +231,13 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
   .tab{font-size:16px}
   .icon{width:36px;height:36px}
   .icon svg{width:18px;height:18px}
-  .hero{padding:0 8px 10px}
+  .hero{padding:0 8px 8px}
   .hero h1{font-size:34px}
   .hero p{margin:6px 0 12px;font-size:14px;min-height:20px}
   .btn{height:42px;padding:0 26px;font-size:15px}
-  .card{width:88px;height:88px;border-radius:14px}
-  .card.on{width:128px;height:128px}
-  .row{gap:12px;padding:6px 8px 10px}
-  .dock button{padding:7px 16px;font-size:13px}
+  .card{width:92px;height:92px;border-radius:14px}
+  .card.on{width:136px;height:136px}
+  .row{gap:12px;padding:6px 8px 4px}
 }
 @media (max-width:720px){
   .app{padding:14px 16px}
@@ -290,27 +278,17 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
     </div>
   </header>
 
-  <!-- ABA JOGOS (Design exato PS5 Inicial) -->
+  <!-- ABA JOGOS (Design exato PS5 Inicial limpo) -->
   <div class="view on" id="view-jogos">
     <section class="hero" aria-live="polite">
       <h1 id="title">PS5 PC Hub</h1>
-      <p id="desc">Conecte seu PC pelo Wi-Fi e adicione os jogos ou pastas para iniciar com um toque.</p>
-      <div class="actions">
+      <p id="desc">Conecte seu PC pelo Wi-Fi e adicione seus jogos na aba Pastas.</p>
+      <div class="actions" id="emptyActions">
         <button class="btn" id="play">Conectar PC</button>
-        <button class="btn sec" id="btnMore" aria-label="Mais opções">•••</button>
       </div>
     </section>
 
-    <div class="label">Biblioteca de jogos · <b id="count">0 jogos</b></div>
     <div class="row" id="row" role="listbox" aria-label="Jogos"></div>
-
-    <div class="dock">
-      <button id="dockAddExe">Adicionar .exe</button>
-      <button id="dockFolders">Pastas de Jogos</button>
-      <button id="dockSteam">Importar Steam</button>
-      <button id="dockDesktop">Tela do PC</button>
-      <button id="dockCtrl">Só Controle</button>
-    </div>
   </div>
 
   <!-- ABA PASTAS (Gerenciador de multiplos caminhos e executaveis do PC) -->
@@ -323,8 +301,10 @@ nav.tabs{display:flex;gap:32px;margin-left:8px}
         </div>
         <div class="panel-sub">Adicione varios caminhos de pastas do PC. Novos jogos aparecem automaticamente no menu.</div>
         <div class="list-scroll" id="watchFoldersList"></div>
-        <div style="display:flex;gap:8px;margin-top:10px;flex-shrink:0">
-          <button class="chip-btn primary" id="btnSteamInFolders">Importar Biblioteca Steam</button>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-shrink:0;flex-wrap:wrap">
+          <button class="chip-btn primary" id="btnSteamInFolders">Importar Steam</button>
+          <button class="chip-btn" id="btnDesktopInFolders">Tela do PC</button>
+          <button class="chip-btn" id="btnCtrlInFolders">Só Controle</button>
         </div>
       </div>
 
@@ -487,7 +467,6 @@ function renderGames(){
   const keepId = state.games[state.cur]?.id || null;
   row.innerHTML = "";
   if(!state.games.length){
-    $("#count").textContent = "0 jogos";
     updateHero();
     return;
   }
@@ -501,13 +480,17 @@ function renderGames(){
   state.games.forEach((g, i) => {
     const pal = hashPalette(g.name);
     const c = document.createElement("button");
-    c.className = "card";
+    c.className = "card no-img";
     c.role = "option";
     c.style.background = `linear-gradient(145deg,${pal[0]},${pal[1]})`;
 
     if(state.pcIp){
       const img = document.createElement("img");
-      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}?v=2`;
+      img.onload = () => {
+        c.classList.remove("no-img");
+        c.classList.add("has-img");
+      };
       img.onerror = () => img.remove();
       c.appendChild(img);
     }
@@ -515,8 +498,27 @@ function renderGames(){
     span.textContent = g.name;
     c.appendChild(span);
 
+    let pressTimer = null;
+    let longPressed = false;
+    c.addEventListener("pointerdown", () => {
+      longPressed = false;
+      pressTimer = setTimeout(() => {
+        longPressed = true;
+        select(i);
+        openMoreForGame(g);
+      }, 550);
+    });
+    const clearPress = () => {
+      if(pressTimer){ clearTimeout(pressTimer); pressTimer = null; }
+    };
+    c.addEventListener("pointerup", clearPress);
+    c.addEventListener("pointermove", clearPress);
+    c.addEventListener("pointercancel", clearPress);
+
     c.addEventListener("click", () => {
-      if(state.cur === i){
+      if(longPressed){ longPressed = false; return; }
+      if(state.games.length === 1 || state.cur === i){
+        select(i);
         launchSelected();
       } else {
         select(i);
@@ -526,7 +528,6 @@ function renderGames(){
     row.appendChild(c);
   });
 
-  $("#count").textContent = state.games.length + (state.games.length === 1 ? " jogo" : " jogos");
   select(state.cur, false);
 }
 
@@ -547,12 +548,17 @@ function select(i, focus = false){
 
 function updateHero(){
   const heroImg = $("#heroImg");
+  const descEl = $("#desc");
+  const actionsEl = $("#emptyActions");
+
   if(!state.games.length){
     $("#title").textContent = state.connected ? "Biblioteca vazia" : "PS5 PC Hub";
-    $("#desc").textContent = state.connected
-      ? "Toque em Adicionar .exe ou Pastas de Jogos para escolher os executáveis do seu PC."
+    descEl.style.display = "block";
+    descEl.textContent = state.connected
+      ? "Abra a aba Pastas acima para adicionar os jogos ou pastas do seu PC."
       : "Conecte ao DualSensePCBridge no PC pelo Wi-Fi para ver e iniciar seus jogos.";
-    $("#play").textContent = state.pcIp ? "Adicionar Jogo" : "Conectar PC";
+    actionsEl.style.display = "flex";
+    $("#play").textContent = state.pcIp ? "Abrir Pastas" : "Conectar PC";
     heroImg.classList.remove("visible");
     heroImg.removeAttribute("src");
     document.documentElement.style.setProperty("--a","#1b6cff");
@@ -565,13 +571,13 @@ function updateHero(){
   document.documentElement.style.setProperty("--a", pal[0]);
   document.documentElement.style.setProperty("--b", pal[1]);
   $("#title").textContent = g.name;
-  $("#desc").textContent = `${g.category}  |  ${g.source}  |  ${g.exePath}`;
-  $("#play").textContent = "Jogar";
+  descEl.style.display = "none";
+  actionsEl.style.display = "none";
 
   if(state.pcIp && (g.hasHero || g.hasCover)){
     const url = g.hasHero
-      ? `http://${state.pcIp}:${state.hubPort}/api/hero/${encodeURIComponent(g.id)}`
-      : `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+      ? `http://${state.pcIp}:${state.hubPort}/api/hero/${encodeURIComponent(g.id)}?v=2`
+      : `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}?v=2`;
     heroImg.onload = () => heroImg.classList.add("visible");
     heroImg.onerror = () => heroImg.classList.remove("visible");
     heroImg.src = url;
@@ -594,6 +600,12 @@ function launchSelected(){
   bridge()?.onLaunchGame(g.id, g.name);
 }
 
+function openMoreForGame(g){
+  $("#moreTitle").textContent = g.name;
+  $("#morePath").textContent = g.exePath;
+  $("#moreModal").classList.add("open");
+}
+
 $("#play").addEventListener("click", launchSelected);
 $("#btnSearch").addEventListener("click", () => {
   if(!state.games.length){ showToast("Nenhum jogo na biblioteca"); return; }
@@ -607,29 +619,7 @@ $("#btnSettings").addEventListener("click", () => bridge()?.onSettingsClicked())
 $("#btnWifi").addEventListener("click", () => bridge()?.onConnectPcClicked());
 $("#userPill").addEventListener("click", () => bridge()?.onConnectPcClicked());
 
-$("#dockAddExe").addEventListener("click", () => {
-  if(!state.pcIp){ bridge()?.onConnectPcClicked(); return; }
-  setTab("pastas");
-});
-$("#dockFolders").addEventListener("click", () => {
-  if(!state.pcIp){ bridge()?.onConnectPcClicked(); return; }
-  setTab("pastas");
-});
-$("#dockSteam").addEventListener("click", () => bridge()?.onScanSteamClicked());
-$("#dockDesktop").addEventListener("click", () => bridge()?.onOpenDesktopStreamClicked());
-$("#dockCtrl").addEventListener("click", () => bridge()?.onOpenControllerOnlyClicked());
-
-/* Mais Opcoes */
-$("#btnMore").addEventListener("click", () => {
-  if(!state.games.length){
-    bridge()?.onOpenDesktopStreamClicked();
-    return;
-  }
-  const g = state.games[state.cur];
-  $("#moreTitle").textContent = g.name;
-  $("#morePath").textContent = g.exePath;
-  $("#moreModal").classList.add("open");
-});
+/* Mais Opcoes (toque longo no card) */
 $("#moreClose").addEventListener("click", () => $("#moreModal").classList.remove("open"));
 $("#moreLaunch").addEventListener("click", () => { $("#moreModal").classList.remove("open"); launchSelected(); });
 $("#moreDesktop").addEventListener("click", () => { $("#moreModal").classList.remove("open"); bridge()?.onOpenDesktopStreamClicked(); });
@@ -752,6 +742,8 @@ $("#btnSaveManualExe").addEventListener("click", () => {
 });
 $("#btnRescanFolders").addEventListener("click", () => bridge()?.onRescanFolders());
 $("#btnSteamInFolders").addEventListener("click", () => bridge()?.onScanSteamClicked());
+$("#btnDesktopInFolders").addEventListener("click", () => bridge()?.onOpenDesktopStreamClicked());
+$("#btnCtrlInFolders").addEventListener("click", () => bridge()?.onOpenControllerOnlyClicked());
 
 /* Aba Biblioteca */
 function renderLibraryTab(){
@@ -780,7 +772,7 @@ function renderLibraryTab(){
     card.style.background = `linear-gradient(145deg,${pal[0]},${pal[1]})`;
     if(state.pcIp){
       const img = document.createElement("img");
-      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}`;
+      img.src = `http://${state.pcIp}:${state.hubPort}/api/cover/${encodeURIComponent(g.id)}?v=2`;
       img.onerror = () => img.remove();
       card.appendChild(img);
     }

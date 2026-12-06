@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -721,7 +722,9 @@ public sealed class GameLibraryService
     {
         using var bmp = new Bitmap(400, 400);
         using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
         int hash = Math.Abs(title.GetHashCode());
         Color top = Color.FromArgb(20 + (hash % 24), 34 + ((hash >> 4) % 36), 68 + ((hash >> 8) % 60));
@@ -731,31 +734,12 @@ public sealed class GameLibraryService
             g.FillRectangle(bg, 0, 0, 400, 400);
         }
 
-        using (var glow = new SolidBrush(Color.FromArgb(45, 0, 140, 255)))
+        using var iconBmp = ExtractBestIconBitmap(exePath);
+        if (iconBmp != null)
         {
-            g.FillEllipse(glow, 85, 45, 230, 230);
+            Rectangle src = GetOpaqueBounds(iconBmp);
+            g.DrawImage(iconBmp, new Rectangle(0, 0, 400, 400), src, GraphicsUnit.Pixel);
         }
-
-        if (File.Exists(exePath))
-        {
-            try
-            {
-                using Icon? icon = Icon.ExtractAssociatedIcon(exePath);
-                if (icon != null)
-                {
-                    using var iconBmp = icon.ToBitmap();
-                    g.DrawImage(iconBmp, 128, 72, 144, 144);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        using var font = new Font("Segoe UI", 20f, FontStyle.Bold);
-        using var brush = new SolidBrush(Color.White);
-        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(title, font, brush, new RectangleF(20, 245, 360, 130), sf);
 
         using var ms = new MemoryStream();
         bmp.Save(ms, ImageFormat.Png);
@@ -766,7 +750,8 @@ public sealed class GameLibraryService
     {
         using var bmp = new Bitmap(960, 540);
         using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
         int hash = Math.Abs(title.GetHashCode());
         Color left = Color.FromArgb(14, 20, 34);
@@ -776,30 +761,100 @@ public sealed class GameLibraryService
             g.FillRectangle(bg, 0, 0, 960, 540);
         }
 
-        using (var glow = new SolidBrush(Color.FromArgb(55, 0, 130, 255)))
+        using var iconBmp = ExtractBestIconBitmap(exePath);
+        if (iconBmp != null)
         {
-            g.FillEllipse(glow, 470, 30, 420, 420);
-        }
-
-        if (File.Exists(exePath))
-        {
-            try
-            {
-                using Icon? icon = Icon.ExtractAssociatedIcon(exePath);
-                if (icon != null)
-                {
-                    using var iconBmp = icon.ToBitmap();
-                    g.DrawImage(iconBmp, 600, 120, 180, 180);
-                }
-            }
-            catch
-            {
-            }
+            Rectangle src = GetOpaqueBounds(iconBmp);
+            g.DrawImage(iconBmp, new Rectangle(520, 70, 380, 380), src, GraphicsUnit.Pixel);
         }
 
         using var ms = new MemoryStream();
         bmp.Save(ms, ImageFormat.Png);
         return ms.ToArray();
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PrivateExtractIcons(
+        string lpszFile,
+        int nIconIndex,
+        int cxIcon,
+        int cyIcon,
+        IntPtr[] phicon,
+        uint[] piconid,
+        uint nIcons,
+        uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private static Bitmap? ExtractBestIconBitmap(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            return null;
+        }
+        try
+        {
+            IntPtr[] handles = new IntPtr[1];
+            uint[] ids = new uint[1];
+            uint extracted = PrivateExtractIcons(exePath, 0, 256, 256, handles, ids, 1, 0);
+            if (extracted > 0 && handles[0] != IntPtr.Zero)
+            {
+                try
+                {
+                    using Icon ic = Icon.FromHandle(handles[0]);
+                    return new Bitmap(ic.ToBitmap());
+                }
+                finally
+                {
+                    DestroyIcon(handles[0]);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            using Icon? assoc = Icon.ExtractAssociatedIcon(exePath);
+            if (assoc != null)
+            {
+                return assoc.ToBitmap();
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private static Rectangle GetOpaqueBounds(Bitmap bmp)
+    {
+        int minX = bmp.Width;
+        int minY = bmp.Height;
+        int maxX = -1;
+        int maxY = -1;
+
+        for (int y = 0; y < bmp.Height; y++)
+        {
+            for (int x = 0; x < bmp.Width; x++)
+            {
+                if (bmp.GetPixel(x, y).A > 20)
+                {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+
+        if (maxX < minX || maxY < minY)
+        {
+            return new Rectangle(0, 0, bmp.Width, bmp.Height);
+        }
+        return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
     }
 
     private static string MimeFromPath(string path) => Path.GetExtension(path).ToLowerInvariant() switch
