@@ -28,13 +28,20 @@ data class DiscoveredPc(
     val controlPort: Int,
     val videoPort: Int,
     val audioPort: Int,
-    val hubPort: Int = WifiPcClient.DEFAULT_HUB_PORT
+    val hubPort: Int = WifiPcClient.DEFAULT_HUB_PORT,
+    val isUsb: Boolean = false
 )
 
 class WifiPcClient(
     context: Context,
     private val listener: BluetoothTransportListener
 ) : BluetoothTransport {
+
+    data class UsbTetherInfo(
+        val interfaceName: String,
+        val localIp: String,
+        val broadcast: InetAddress
+    )
 
     companion object {
         const val DISCOVERY_PORT = 45820
@@ -64,8 +71,10 @@ class WifiPcClient(
 
     private val discoveryActive = AtomicBoolean(false)
     private var discoverySocket: DatagramSocket? = null
+    private var usbDiscoverySocket: DatagramSocket? = null
     private var beaconSocket: DatagramSocket? = null
     private var discoveryThread: Thread? = null
+    private var usbDiscoveryThread: Thread? = null
     private var beaconThread: Thread? = null
 
     @Volatile
@@ -82,6 +91,9 @@ class WifiPcClient(
 
     @Volatile
     private var targetLabel: String = ""
+
+    @Volatile
+    private var targetIsUsb: Boolean = false
 
     @Volatile
     private var controlSocket: DatagramSocket? = null
@@ -104,6 +116,35 @@ class WifiPcClient(
         )
     }
 
+    fun detectUsbTether(): UsbTetherInfo? {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val n = iface.name.lowercase()
+                if (!n.startsWith("rndis") && !n.startsWith("usb") && !n.startsWith("ncm")) continue
+                for (ifAddr in iface.interfaceAddresses) {
+                    val addr = ifAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val bcast = ifAddr.broadcast
+                            ?: InetAddress.getByName("255.255.255.255")
+                        return UsbTetherInfo(iface.name, addr.hostAddress ?: "", bcast)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun isIpInSameUsbSubnet(ip: String, usb: UsbTetherInfo?): Boolean {
+        if (usb == null) return false
+        val a = ip.split(".")
+        val b = usb.localIp.split(".")
+        if (a.size != 4 || b.size != 4) return false
+        return a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
+    }
+
     fun startDiscovery(
         onPcFound: (DiscoveredPc) -> Unit,
         onFinished: () -> Unit
@@ -113,6 +154,7 @@ class WifiPcClient(
 
         val seenIps = HashSet<String>()
         val lock = acquireMulticastLock("ds_pc_disc")
+        val usbInfo = detectUsbTether()
 
         discoveryThread = Thread({
             var sock: DatagramSocket? = null
@@ -122,7 +164,10 @@ class WifiPcClient(
                     soTimeout = 450
                 }
                 discoverySocket = sock
-                startPassiveBeaconListener(seenIps, onPcFound)
+                startPassiveBeaconListener(seenIps, usbInfo, onPcFound)
+                if (usbInfo != null) {
+                    startUsbProbeLoop(usbInfo, seenIps, onPcFound)
+                }
 
                 val probeBytes = DISCOVER_PROBE.toByteArray(StandardCharsets.UTF_8)
                 val buf = ByteArray(256)
@@ -143,7 +188,7 @@ class WifiPcClient(
                     try {
                         val pkt = DatagramPacket(buf, buf.size)
                         sock.receive(pkt)
-                        parseHelloPacket(pkt, seenIps, onPcFound)
+                        parseHelloPacket(pkt, seenIps, usbInfo, onPcFound)
                     } catch (_: SocketTimeoutException) {
                     }
                 }
@@ -151,8 +196,10 @@ class WifiPcClient(
             } finally {
                 discoveryActive.set(false)
                 try { sock?.close() } catch (_: Throwable) {}
+                try { usbDiscoverySocket?.close() } catch (_: Throwable) {}
                 try { beaconSocket?.close() } catch (_: Throwable) {}
                 discoverySocket = null
+                usbDiscoverySocket = null
                 beaconSocket = null
                 releaseMulticastLock(lock)
                 mainHandler.post { onFinished() }
@@ -163,8 +210,52 @@ class WifiPcClient(
         }
     }
 
+    private fun startUsbProbeLoop(
+        usb: UsbTetherInfo,
+        seenIps: HashSet<String>,
+        onPcFound: (DiscoveredPc) -> Unit
+    ) {
+        usbDiscoveryThread = Thread({
+            var uSock: DatagramSocket? = null
+            try {
+                val localAddr = InetAddress.getByName(usb.localIp)
+                uSock = DatagramSocket(InetSocketAddress(localAddr, 0)).apply {
+                    broadcast = true
+                    soTimeout = 450
+                }
+                usbDiscoverySocket = uSock
+                val probeBytes = DISCOVER_PROBE.toByteArray(StandardCharsets.UTF_8)
+                val buf = ByteArray(256)
+                val bcastAll = InetAddress.getByName("255.255.255.255")
+                var nextProbeAt = 0L
+
+                while (discoveryActive.get() && !uSock.isClosed) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= nextProbeAt) {
+                        try { uSock.send(DatagramPacket(probeBytes, probeBytes.size, usb.broadcast, DISCOVERY_PORT)) } catch (_: Throwable) {}
+                        try { uSock.send(DatagramPacket(probeBytes, probeBytes.size, bcastAll, DISCOVERY_PORT)) } catch (_: Throwable) {}
+                        nextProbeAt = now + 450L
+                    }
+                    try {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        uSock.receive(pkt)
+                        parseHelloPacket(pkt, seenIps, usb, onPcFound)
+                    } catch (_: SocketTimeoutException) {
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                try { uSock?.close() } catch (_: Throwable) {}
+            }
+        }, "UsbPcProbe").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun startPassiveBeaconListener(
         seenIps: HashSet<String>,
+        usbInfo: UsbTetherInfo?,
         onPcFound: (DiscoveredPc) -> Unit
     ) {
         beaconThread = Thread({
@@ -182,7 +273,7 @@ class WifiPcClient(
                     try {
                         val pkt = DatagramPacket(buf, buf.size)
                         bSock.receive(pkt)
-                        parseHelloPacket(pkt, seenIps, onPcFound)
+                        parseHelloPacket(pkt, seenIps, usbInfo, onPcFound)
                     } catch (_: SocketTimeoutException) {
                     }
                 }
@@ -199,6 +290,7 @@ class WifiPcClient(
     private fun parseHelloPacket(
         pkt: DatagramPacket,
         seenIps: HashSet<String>,
+        usbInfo: UsbTetherInfo?,
         onPcFound: (DiscoveredPc) -> Unit
     ) {
         val text = String(pkt.data, 0, pkt.length, StandardCharsets.UTF_8).trim()
@@ -212,7 +304,9 @@ class WifiPcClient(
         val senderIp = pkt.address?.hostAddress
         val payloadIp = parts.getOrNull(5)?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
         val hubPort = parts.getOrNull(6)?.toIntOrNull() ?: DEFAULT_HUB_PORT
+        val transportTag = parts.getOrNull(7)?.uppercase() ?: ""
         val ip = senderIp ?: payloadIp ?: return
+        val isUsb = transportTag == "USB" || isIpInSameUsbSubnet(ip, usbInfo)
 
         synchronized(seenIps) {
             if (!seenIps.add(ip)) return
@@ -223,7 +317,8 @@ class WifiPcClient(
             controlPort = ctrlPort,
             videoPort = vidPort,
             audioPort = audPort,
-            hubPort = hubPort
+            hubPort = hubPort,
+            isUsb = isUsb
         )
         mainHandler.post { onPcFound(pc) }
     }
@@ -231,8 +326,10 @@ class WifiPcClient(
     fun stopDiscovery() {
         discoveryActive.set(false)
         try { discoverySocket?.close() } catch (_: Throwable) {}
+        try { usbDiscoverySocket?.close() } catch (_: Throwable) {}
         try { beaconSocket?.close() } catch (_: Throwable) {}
         discoverySocket = null
+        usbDiscoverySocket = null
         beaconSocket = null
     }
 
@@ -242,7 +339,8 @@ class WifiPcClient(
     fun connectWifi(
         ip: String,
         controlPort: Int = DEFAULT_CONTROL_PORT,
-        displayName: String? = null
+        displayName: String? = null,
+        isUsb: Boolean = false
     ) {
         val cleanIp = ip.trim()
         if (cleanIp.isEmpty()) {
@@ -254,11 +352,13 @@ class WifiPcClient(
         val mySession = sessionCounter.incrementAndGet()
         targetIp = cleanIp
         targetControlPort = controlPort
+        targetIsUsb = isUsb || isIpInSameUsbSubnet(cleanIp, detectUsbTether())
         targetLabel = displayName?.takeIf { it.isNotBlank() } ?: cleanIp
         running = true
         connected = false
 
-        listener.onStateChanged(ConnectionState.CONNECTING, "Conectando Wi-Fi em $targetLabel...")
+        val viaLabel = if (targetIsUsb) "Cabo USB" else "Wi-Fi"
+        listener.onStateChanged(ConnectionState.CONNECTING, "Conectando $viaLabel em $targetLabel...")
 
         senderThread = Thread({ runControlSession(mySession, cleanIp, controlPort) }, "WifiPcSender").apply {
             isDaemon = true
@@ -302,9 +402,10 @@ class WifiPcClient(
                             val msgType = pkt.data[2].toInt() and 0xFF
                             if (!connected && sessionCounter.get() == mySession) {
                                 connected = true
+                                val viaLabel = if (targetIsUsb) "Cabo USB" else "Wi-Fi"
                                 listener.onStateChanged(
                                     ConnectionState.CONNECTED,
-                                    "Wi-Fi Conectado: $targetLabel"
+                                    "$viaLabel Conectado: $targetLabel"
                                 )
                             }
                             if (msgType == TYPE_FEEDBACK && sessionCounter.get() == mySession) {

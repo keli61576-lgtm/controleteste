@@ -6,8 +6,10 @@ import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -123,6 +125,7 @@ class MainActivity : AppCompatActivity(),
     private var activeVideoPort: Int = WifiPcClient.DEFAULT_VIDEO_PORT
     private var activeAudioPort: Int = WifiPcClient.DEFAULT_AUDIO_PORT
     private var activeHubPort: Int = WifiPcClient.DEFAULT_HUB_PORT
+    private var activeIsUsb: Boolean = false
     private var streamVideoEnabled: Boolean = true
     private var streamAudioEnabled: Boolean = true
     private var surfaceReady: Boolean = false
@@ -527,6 +530,8 @@ class MainActivity : AppCompatActivity(),
             lastDeviceAddress = lastDeviceAddress,
             streamVideoEnabled = streamVideoEnabled,
             streamAudioEnabled = streamAudioEnabled,
+            usbInfo = wifiPcClient.detectUsbTether(),
+            onOpenUsbTetherSettings = { openUsbTetherSettings() },
             onStreamTogglesChanged = { video, audio ->
                 streamVideoEnabled = video
                 streamAudioEnabled = audio
@@ -542,7 +547,7 @@ class MainActivity : AppCompatActivity(),
             },
             onStartWifiScan = { startWifiDiscovery() },
             onStopWifiScan = { wifiPcClient.stopDiscovery() },
-            onConnectWifi = { ip, ctrlPort, vidPort, audPort, hubPort, displayName ->
+            onConnectWifi = { ip, ctrlPort, vidPort, audPort, hubPort, displayName, isUsb ->
                 val cleanIp = ip.trim()
                 if (cleanIp.isNotEmpty()) {
                     lastPcIp = cleanIp
@@ -551,6 +556,7 @@ class MainActivity : AppCompatActivity(),
                     activeVideoPort = vidPort
                     activeAudioPort = audPort
                     activeHubPort = hubPort
+                    activeIsUsb = isUsb
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_LAST_PC_IP, cleanIp)
                         .putString(KEY_MODE, ConnectionMode.WIFI_STREAM_PC.name)
@@ -559,7 +565,7 @@ class MainActivity : AppCompatActivity(),
                 connectionMode = ConnectionMode.WIFI_STREAM_PC
                 stopAllStreamsAndTransports(exceptWifi = true)
                 activeTransport = wifiPcClient
-                wifiPcClient.connectWifi(cleanIp, ctrlPort, displayName)
+                wifiPcClient.connectWifi(cleanIp, ctrlPort, displayName, isUsb)
                 refreshHubLibrary()
             },
             onConnectBluetoothRequested = { mode, device ->
@@ -698,25 +704,45 @@ class MainActivity : AppCompatActivity(),
     // PS5 HOME HUB CALLBACKS & TRANSITIONS
     // =====================================================================
 
+    private fun openUsbTetherSettings() {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+            },
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        Toast.makeText(this, "Abra Configurações > Ancoragem e roteador Wi-Fi > Ancoragem USB.", Toast.LENGTH_LONG).show()
+    }
+
     private fun autoDiscoverPcForHub() {
         var foundAny = false
         wifiPcClient.startDiscovery(
             onPcFound = { pc ->
                 foundAny = true
-                if (!wifiPcClient.isConnected() || activePcIp.isNullOrBlank() || activePcIp == pc.ip) {
+                val shouldUpgradeToUsb = pc.isUsb && (!activeIsUsb || activePcIp != pc.ip)
+                if (shouldUpgradeToUsb || !wifiPcClient.isConnected() || activePcIp.isNullOrBlank() || activePcIp == pc.ip) {
                     activePcIp = pc.ip
                     lastPcIp = pc.ip
                     activeControlPort = pc.controlPort
                     activeVideoPort = pc.videoPort
                     activeAudioPort = pc.audioPort
                     activeHubPort = pc.hubPort
+                    activeIsUsb = pc.isUsb
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_LAST_PC_IP, pc.ip)
                         .apply()
                     ps5HubView.setConnectionInfo(pc.ip, pc.hubPort, pc.name, connectionState, statusMessage)
                     if (connectionMode == ConnectionMode.WIFI_STREAM_PC && !wifiPcClient.isActiveFor(pc.ip)) {
                         activeTransport = wifiPcClient
-                        wifiPcClient.connectWifi(pc.ip, pc.controlPort, pc.name)
+                        wifiPcClient.connectWifi(pc.ip, pc.controlPort, pc.name, pc.isUsb)
                     }
                     refreshHubLibrary()
                 }
@@ -732,7 +758,7 @@ class MainActivity : AppCompatActivity(),
                     ) {
                         activePcIp = savedIp
                         activeTransport = wifiPcClient
-                        wifiPcClient.connectWifi(savedIp, activeControlPort, null)
+                        wifiPcClient.connectWifi(savedIp, activeControlPort, null, activeIsUsb)
                         refreshHubLibrary()
                     }
                 }
@@ -757,7 +783,7 @@ class MainActivity : AppCompatActivity(),
             if (ip != null && (!wifiPcClient.isActiveFor(ip) || activeTransport !== wifiPcClient)) {
                 connectionMode = ConnectionMode.WIFI_STREAM_PC
                 activeTransport = wifiPcClient
-                wifiPcClient.connectWifi(ip, activeControlPort, null)
+                wifiPcClient.connectWifi(ip, activeControlPort, null, activeIsUsb)
             }
             applyLiveStreamToggles()
         } else {
@@ -852,7 +878,7 @@ class MainActivity : AppCompatActivity(),
         if (!wifiPcClient.isActiveFor(ip) || activeTransport !== wifiPcClient) {
             connectionMode = ConnectionMode.WIFI_STREAM_PC
             activeTransport = wifiPcClient
-            wifiPcClient.connectWifi(ip, activeControlPort, null)
+            wifiPcClient.connectWifi(ip, activeControlPort, null, activeIsUsb)
         }
 
         hubApiClient.launchGame(ip, activeHubPort, gameId) { ok, msg ->

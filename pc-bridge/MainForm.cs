@@ -34,7 +34,9 @@ public sealed class MainForm : Form
     private readonly Label _btStatusLabel;
     private readonly Label _wifiStatusLabel;
     private readonly Label _streamStatusLabel;
+    private readonly GroupBox _streamGroup;
     private readonly Label _rateLabel;
+    private string _lastNetSummary = string.Empty;
     private readonly ComboBox _cbResolution;
     private readonly ComboBox _cbBitrate;
     private readonly ComboBox _cbEncoder;
@@ -149,7 +151,7 @@ public sealed class MainForm : Form
         };
         _wifiStatusLabel = new Label
         {
-            Text = $"Wi-Fi IP: {NetworkHelper.GetLocalIpv4Address()} • Aguardando celular...",
+            Text = $"{NetworkHelper.GetDisplayAddressSummary()} • Aguardando celular...",
             Location = new Point(14, 46),
             Size = new Size(544, 20),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
@@ -212,9 +214,10 @@ public sealed class MainForm : Form
         statusGroup.Controls.Add(_btnRestartBt);
 
         // Streaming Video & Audio card
-        var streamGroup = new GroupBox
+        _lastNetSummary = NetworkHelper.GetDisplayAddressSummary();
+        _streamGroup = new GroupBox
         {
-            Text = $"Streaming de Tela + Som para o Celular (IP do PC no Wi-Fi: {NetworkHelper.GetLocalIpv4Address()})",
+            Text = $"Streaming de Tela + Som para o Celular ({_lastNetSummary})",
             ForeColor = Color.FromArgb(120, 225, 165),
             Location = new Point(18, 208),
             Size = new Size(764, 122),
@@ -252,7 +255,8 @@ public sealed class MainForm : Form
             "10 Mbps",
             "16 Mbps (Recom.)",
             "24 Mbps (Nítido)",
-            "35 Mbps (Ultra)"
+            "35 Mbps (Ultra)",
+            "50 Mbps (Cabo USB)"
         });
         _cbBitrate.SelectedIndex = 1;
 
@@ -316,16 +320,16 @@ public sealed class MainForm : Form
         _chkBlackout.CheckedChanged += (_, _) => _privacy.BlackoutScreenEnabled = _chkBlackout.Checked;
         _chkMutePc.CheckedChanged += (_, _) => _privacy.MuteSpeakersEnabled = _chkMutePc.Checked;
 
-        streamGroup.Controls.Add(lblRes);
-        streamGroup.Controls.Add(_cbResolution);
-        streamGroup.Controls.Add(lblBit);
-        streamGroup.Controls.Add(_cbBitrate);
-        streamGroup.Controls.Add(lblEnc);
-        streamGroup.Controls.Add(_cbEncoder);
-        streamGroup.Controls.Add(_chkAudio);
-        streamGroup.Controls.Add(_chkBlackout);
-        streamGroup.Controls.Add(_chkMutePc);
-        streamGroup.Controls.Add(_streamStatusLabel);
+        _streamGroup.Controls.Add(lblRes);
+        _streamGroup.Controls.Add(_cbResolution);
+        _streamGroup.Controls.Add(lblBit);
+        _streamGroup.Controls.Add(_cbBitrate);
+        _streamGroup.Controls.Add(lblEnc);
+        _streamGroup.Controls.Add(_cbEncoder);
+        _streamGroup.Controls.Add(_chkAudio);
+        _streamGroup.Controls.Add(_chkBlackout);
+        _streamGroup.Controls.Add(_chkMutePc);
+        _streamGroup.Controls.Add(_streamStatusLabel);
 
         // Controller Mode group
         var modeGroup = new GroupBox
@@ -393,7 +397,7 @@ public sealed class MainForm : Form
 
         Controls.Add(header);
         Controls.Add(statusGroup);
-        Controls.Add(streamGroup);
+        Controls.Add(_streamGroup);
         Controls.Add(modeGroup);
         Controls.Add(_telemetryPanel);
 
@@ -456,6 +460,16 @@ public sealed class MainForm : Form
             tickCounter++;
             if (tickCounter >= 30)
             {
+                string netSummary = NetworkHelper.GetDisplayAddressSummary();
+                if (!string.Equals(netSummary, _lastNetSummary, StringComparison.Ordinal))
+                {
+                    _lastNetSummary = netSummary;
+                    _streamGroup.Text = $"Streaming de Tela + Som para o Celular ({netSummary})";
+                    if (!_wifi.IsClientConnected)
+                    {
+                        _wifiStatusLabel.Text = $"{netSummary} • Aguardando celular...";
+                    }
+                }
                 int hz = System.Threading.Interlocked.Exchange(ref _packetCount, 0);
                 bool anyConnected = _wifi.IsClientConnected || _bluetooth.IsClientConnected;
                 string videoInfo = _video.IsStreaming ? $" • Vídeo {_video.CurrentFps} FPS ({_video.CurrentEncoderName})" : "";
@@ -499,6 +513,7 @@ public sealed class MainForm : Form
             0 => 10,
             2 => 24,
             3 => 35,
+            4 => 50,
             _ => 16
         };
         VideoEncoderPreference enc = _cbEncoder.SelectedIndex switch

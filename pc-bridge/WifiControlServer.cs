@@ -73,7 +73,7 @@ public sealed class WifiControlServer : IDisposable
             _controlUdp.Client.Bind(new IPEndPoint(IPAddress.Any, ControlPort));
 
             _running = true;
-            StatusChanged?.Invoke($"Wi-Fi ativo (IP {NetworkHelper.GetLocalIpv4Address()} • UDP {ControlPort}). Aguardando celular...");
+            StatusChanged?.Invoke($"Rede ativa ({NetworkHelper.GetDisplayAddressSummary()} • UDP {ControlPort}). Aguardando celular...");
 
             _discoveryThread = new Thread(DiscoveryLoop) { IsBackground = true, Name = "WifiDiscovery" };
             _beaconThread = new Thread(BeaconLoop) { IsBackground = true, Name = "WifiBeacon" };
@@ -104,7 +104,8 @@ public sealed class WifiControlServer : IDisposable
                 string msg = Encoding.UTF8.GetString(data).Trim();
                 if (msg.StartsWith(DiscoverProbe, StringComparison.Ordinal))
                 {
-                    byte[] hello = BuildHelloBytes();
+                    var (matchedIp, isUsb) = NetworkHelper.FindMatchingLocalInterface(remote.Address);
+                    byte[] hello = BuildHelloBytes(matchedIp, isUsb);
                     udp.Send(hello, hello.Length, remote);
                 }
             }
@@ -126,15 +127,28 @@ public sealed class WifiControlServer : IDisposable
             {
                 if (!IsClientConnected && _discoveryUdp != null)
                 {
-                    byte[] hello = BuildHelloBytes();
-                    foreach (IPAddress bcast in NetworkHelper.GetBroadcastAddresses())
+                    foreach (var iface in NetworkHelper.GetActiveInterfaces())
                     {
+                        byte[] hello = BuildHelloBytes(iface.Ip, iface.IsUsb);
                         try
                         {
-                            _discoveryUdp.Send(hello, hello.Length, new IPEndPoint(bcast, DiscoveryPort));
+                            _discoveryUdp.Send(hello, hello.Length, new IPEndPoint(iface.Broadcast, DiscoveryPort));
                         }
                         catch
                         {
+                        }
+                        if (iface.IsUsb)
+                        {
+                            foreach (IPAddress gw in iface.Gateways)
+                            {
+                                try
+                                {
+                                    _discoveryUdp.Send(hello, hello.Length, new IPEndPoint(gw, DiscoveryPort));
+                                }
+                                catch
+                                {
+                                }
+                            }
                         }
                     }
                 }
@@ -212,7 +226,10 @@ public sealed class WifiControlServer : IDisposable
             ConnectedClientIp = remote.Address.ToString();
             SendFeedbackFrame(TypeAckPong, 0, 0, 0, 120, 255);
             _lastAckTickMs = now;
-            StatusChanged?.Invoke($"Wi-Fi Conectado: {ConnectedClientIp} (Sub-ms controle)");
+            var (_, isUsb) = NetworkHelper.FindMatchingLocalInterface(remote.Address);
+            StatusChanged?.Invoke(isUsb
+                ? $"Cabo USB Conectado: {ConnectedClientIp} (Sub-ms • Qualidade Máxima)"
+                : $"Wi-Fi Conectado: {ConnectedClientIp} (Sub-ms controle)");
         }
         else if (type == TypeHelloPing || endpointChanged || (now - _lastAckTickMs) >= 900)
         {
@@ -264,7 +281,7 @@ public sealed class WifiControlServer : IDisposable
         _gamepad.ResetNeutral();
         if (_running)
         {
-            StatusChanged?.Invoke($"Wi-Fi desconectado. Aguardando celular no IP {NetworkHelper.GetLocalIpv4Address()}...");
+            StatusChanged?.Invoke($"Desconectado. Aguardando celular ({NetworkHelper.GetDisplayAddressSummary()})...");
         }
     }
 
@@ -323,12 +340,12 @@ public sealed class WifiControlServer : IDisposable
         }
     }
 
-    private static byte[] BuildHelloBytes()
+    private static byte[] BuildHelloBytes(string ip, bool isUsb)
     {
-        string ip = NetworkHelper.GetLocalIpv4Address();
         string machine = Environment.MachineName.Replace("|", " ").Trim();
         if (string.IsNullOrEmpty(machine)) machine = "Windows PC";
-        string payload = $"{HelloPrefix}|{machine}|{ControlPort}|{VideoStreamService.VideoPort}|{AudioStreamService.AudioPort}|{ip}|{HubHttpServer.HubPort}";
+        string tag = isUsb ? "USB" : "WIFI";
+        string payload = $"{HelloPrefix}|{machine}|{ControlPort}|{VideoStreamService.VideoPort}|{AudioStreamService.AudioPort}|{ip}|{HubHttpServer.HubPort}|{tag}";
         return Encoding.UTF8.GetBytes(payload);
     }
 

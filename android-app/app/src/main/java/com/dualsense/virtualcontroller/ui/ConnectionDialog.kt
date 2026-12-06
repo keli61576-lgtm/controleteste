@@ -21,6 +21,7 @@ import com.dualsense.virtualcontroller.R
 import com.dualsense.virtualcontroller.bluetooth.ConnectionMode
 import com.dualsense.virtualcontroller.bluetooth.ConnectionState
 import com.dualsense.virtualcontroller.streaming.DiscoveredPc
+import com.dualsense.virtualcontroller.streaming.WifiPcClient
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 
@@ -44,10 +45,12 @@ object ConnectionDialog {
         lastDeviceAddress: String?,
         streamVideoEnabled: Boolean,
         streamAudioEnabled: Boolean,
+        usbInfo: WifiPcClient.UsbTetherInfo?,
+        onOpenUsbTetherSettings: () -> Unit,
         onStreamTogglesChanged: (video: Boolean, audio: Boolean) -> Unit,
         onStartWifiScan: () -> Unit,
         onStopWifiScan: () -> Unit,
-        onConnectWifi: (ip: String, ctrlPort: Int, vidPort: Int, audPort: Int, hubPort: Int, displayName: String?) -> Unit,
+        onConnectWifi: (ip: String, ctrlPort: Int, vidPort: Int, audPort: Int, hubPort: Int, displayName: String?, isUsb: Boolean) -> Unit,
         onConnectBluetoothRequested: (ConnectionMode, BluetoothDevice) -> Unit,
         onDisconnectRequested: () -> Unit,
         onModeChanged: (ConnectionMode) -> Unit
@@ -91,19 +94,58 @@ object ConnectionDialog {
         renderStatus(connectionState, statusMessage)
 
         // ================================================================
-        // 1. WI-FI (CONTROL + SCREEN VIDEO + PC AUDIO - ZERO LAG)
+        // 1. CABO USB OU WI-FI (CONTROL + SCREEN VIDEO + PC AUDIO)
         // ================================================================
         root.addView(TextView(context).apply {
-            text = "1. Wi-Fi: Controle + Tela e Som do PC (60 FPS • Sem Delay)"
+            text = "1. Cabo USB ou Wi-Fi: Controle + Tela e Som do PC (60 FPS)"
             setTextColor(Color.parseColor("#2ECC71"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setPadding(0, dp(2), 0, dp(4))
         })
 
+        val usbCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (usbInfo != null) "#0E2942" else "#172030"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor(if (usbInfo != null) "#1C88FF" else "#2F3D58"))
+            }
+        }
+        usbCard.addView(TextView(context).apply {
+            text = if (usbInfo != null) {
+                "Cabo USB detectado (${usbInfo.interfaceName} • ${usbInfo.localIp}) — menor delay e qualidade máxima."
+            } else {
+                "Quer qualidade máxima e zero delay? Plugue o cabo USB no PC e ative 'Ancoragem USB' (não gasta dados móveis)."
+            }
+            setTextColor(Color.parseColor(if (usbInfo != null) "#7AD4FF" else "#DCE6F5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        })
+        val usbBtn = MaterialButton(context).apply {
+            text = if (usbInfo != null) "Buscar PC pelo Cabo USB" else "Abrir Config. Ancoragem USB"
+            setBackgroundColor(Color.parseColor(if (usbInfo != null) "#0078FF" else "#26354E"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setOnClickListener {
+                if (usbInfo != null) {
+                    seenPcIps.clear()
+                    onStartWifiScan()
+                } else {
+                    onOpenUsbTetherSettings()
+                }
+            }
+        }
+        usbCard.addView(usbBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(4)
+        })
+        root.addView(usbCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+
         val wifiGuide = TextView(context).apply {
-            text = "Abra o DualSensePCBridge.exe no PC (com ffmpeg.exe na mesma pasta) no mesmo Wi-Fi. " +
-                "Seu PC aparece abaixo ou digite o IP exibido na tela do PC:"
+            text = "Abra o DualSensePCBridge.exe no PC e conecte pelo Cabo USB ou mesmo Wi-Fi. " +
+                "Seu PC aparece automaticamente abaixo ou digite o IP:"
             setTextColor(Color.parseColor("#DCE6F5"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -205,8 +247,8 @@ object ConnectionDialog {
             setOnClickListener {
                 onStopWifiScan()
                 val ip = ipInput.text?.toString().orEmpty().trim()
-                renderStatus(ConnectionState.CONNECTING, "Conectando Wi-Fi em $ip...")
-                onConnectWifi(ip, 45821, 45822, 45823, 45824, null)
+                renderStatus(ConnectionState.CONNECTING, "Conectando em $ip...")
+                onConnectWifi(ip, 45821, 45822, 45823, 45824, null, usbInfo != null && ip.startsWith(usbInfo.localIp.substringBeforeLast('.')))
             }
         }
         ipRow.addView(ipInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
@@ -378,7 +420,7 @@ object ConnectionDialog {
 
         dialogRef = LandscapeDialogHelper.show(
             context = context,
-            title = "Conectar ao PC (Wi-Fi + Tela/Som ou Bluetooth)",
+            title = "Conectar ao PC (Cabo USB, Wi-Fi ou Bluetooth)",
             bodyView = root,
             actions = actions,
             headerView = statusBanner
@@ -392,20 +434,30 @@ object ConnectionDialog {
                     wifiList.removeAllViews()
                 }
                 val itemBtn = MaterialButton(context).apply {
-                    text = "Conectar Wi-Fi: ${pc.name} (${pc.ip})"
-                    setBackgroundColor(Color.parseColor("#185E37"))
+                    text = if (pc.isUsb) {
+                        "Conectar via CABO USB: ${pc.name} (${pc.ip})"
+                    } else {
+                        "Conectar via Wi-Fi: ${pc.name} (${pc.ip})"
+                    }
+                    setBackgroundColor(Color.parseColor(if (pc.isUsb) "#0078FF" else "#185E37"))
                     setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     setOnClickListener {
                         onStopWifiScan()
                         ipInput.setText(pc.ip)
-                        renderStatus(ConnectionState.CONNECTING, "Conectando Wi-Fi em ${pc.name}...")
-                        onConnectWifi(pc.ip, pc.controlPort, pc.videoPort, pc.audioPort, pc.hubPort, pc.name)
+                        val modeLabel = if (pc.isUsb) "Cabo USB" else "Wi-Fi"
+                        renderStatus(ConnectionState.CONNECTING, "Conectando $modeLabel em ${pc.name}...")
+                        onConnectWifi(pc.ip, pc.controlPort, pc.videoPort, pc.audioPort, pc.hubPort, pc.name, pc.isUsb)
                     }
                 }
-                wifiList.addView(itemBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(4)
-                })
+                }
+                if (pc.isUsb) {
+                    wifiList.addView(itemBtn, 0, lp)
+                } else {
+                    wifiList.addView(itemBtn, lp)
+                }
             }
 
             override fun onWifiDiscoveryFinished() {
