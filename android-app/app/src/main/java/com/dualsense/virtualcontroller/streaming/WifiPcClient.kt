@@ -26,7 +26,8 @@ data class DiscoveredPc(
     val ip: String,
     val controlPort: Int,
     val videoPort: Int,
-    val audioPort: Int
+    val audioPort: Int,
+    val hubPort: Int = WifiPcClient.DEFAULT_HUB_PORT
 )
 
 class WifiPcClient(
@@ -39,6 +40,7 @@ class WifiPcClient(
         const val DEFAULT_CONTROL_PORT = 45821
         const val DEFAULT_VIDEO_PORT = 45822
         const val DEFAULT_AUDIO_PORT = 45823
+        const val DEFAULT_HUB_PORT = 45824
 
         private const val DISCOVER_PROBE = "DUALSENSE_PC_DISCOVER"
         private const val HELLO_PREFIX = "DUALSENSE_PC_HELLO|"
@@ -206,12 +208,20 @@ class WifiPcClient(
         val audPort = parts[4].toIntOrNull() ?: DEFAULT_AUDIO_PORT
         val senderIp = pkt.address?.hostAddress
         val payloadIp = parts.getOrNull(5)?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+        val hubPort = parts.getOrNull(6)?.toIntOrNull() ?: DEFAULT_HUB_PORT
         val ip = senderIp ?: payloadIp ?: return
 
         synchronized(seenIps) {
             if (!seenIps.add(ip)) return
         }
-        val pc = DiscoveredPc(name = name, ip = ip, controlPort = ctrlPort, videoPort = vidPort, audioPort = audPort)
+        val pc = DiscoveredPc(
+            name = name,
+            ip = ip,
+            controlPort = ctrlPort,
+            videoPort = vidPort,
+            audioPort = audPort,
+            hubPort = hubPort
+        )
         mainHandler.post { onPcFound(pc) }
     }
 

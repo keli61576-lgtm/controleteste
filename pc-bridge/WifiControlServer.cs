@@ -328,7 +328,7 @@ public sealed class WifiControlServer : IDisposable
         string ip = NetworkHelper.GetLocalIpv4Address();
         string machine = Environment.MachineName.Replace("|", " ").Trim();
         if (string.IsNullOrEmpty(machine)) machine = "Windows PC";
-        string payload = $"{HelloPrefix}|{machine}|{ControlPort}|{VideoStreamService.VideoPort}|{AudioStreamService.AudioPort}|{ip}";
+        string payload = $"{HelloPrefix}|{machine}|{ControlPort}|{VideoStreamService.VideoPort}|{AudioStreamService.AudioPort}|{ip}|{HubHttpServer.HubPort}";
         return Encoding.UTF8.GetBytes(payload);
     }
 

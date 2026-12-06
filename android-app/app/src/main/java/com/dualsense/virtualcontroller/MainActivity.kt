@@ -2,6 +2,7 @@ package com.dualsense.virtualcontroller
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -12,6 +13,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -21,6 +24,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -34,6 +38,10 @@ import com.dualsense.virtualcontroller.bluetooth.ConnectionState
 import com.dualsense.virtualcontroller.bluetooth.HidGamepadManager
 import com.dualsense.virtualcontroller.bluetooth.RfcommBridgeClient
 import com.dualsense.virtualcontroller.haptics.HapticEngine
+import com.dualsense.virtualcontroller.hub.HubApiClient
+import com.dualsense.virtualcontroller.hub.PcGameAddDialog
+import com.dualsense.virtualcontroller.hub.PcGameItem
+import com.dualsense.virtualcontroller.hub.Ps5HubView
 import com.dualsense.virtualcontroller.model.ButtonMapping
 import com.dualsense.virtualcontroller.model.ControllerSettings
 import com.dualsense.virtualcontroller.model.ControllerState
@@ -54,7 +62,13 @@ import kotlin.math.min
 class MainActivity : AppCompatActivity(),
     DualSenseControllerView.Listener,
     BluetoothTransportListener,
-    VideoStreamPlayer.Listener {
+    VideoStreamPlayer.Listener,
+    Ps5HubView.Listener {
+
+    private enum class AppScreen {
+        HUB,
+        CONTROLLER_PLAY
+    }
 
     companion object {
         private const val PREFS_NAME = "dualsense_prefs"
@@ -86,6 +100,7 @@ class MainActivity : AppCompatActivity(),
     private lateinit var rootFrame: FrameLayout
     private lateinit var videoSurfaceView: SurfaceView
     private lateinit var controllerView: DualSenseControllerView
+    private lateinit var ps5HubView: Ps5HubView
     private lateinit var hapticEngine: HapticEngine
     private lateinit var gyroController: GyroController
 
@@ -95,16 +110,21 @@ class MainActivity : AppCompatActivity(),
     private lateinit var wifiPcClient: WifiPcClient
     private lateinit var videoStreamPlayer: VideoStreamPlayer
     private lateinit var audioStreamPlayer: AudioStreamPlayer
+    private lateinit var hubApiClient: HubApiClient
     private var activeTransport: BluetoothTransport? = null
 
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var currentScreen: AppScreen = AppScreen.HUB
     private var connectionMode: ConnectionMode = ConnectionMode.WIFI_STREAM_PC
     private var connectionState: ConnectionState = ConnectionState.DISCONNECTED
     private var statusMessage: String = "Desconectado"
     private var lastDeviceAddress: String? = null
     private var lastPcIp: String? = null
     private var activePcIp: String? = null
+    private var activeControlPort: Int = WifiPcClient.DEFAULT_CONTROL_PORT
     private var activeVideoPort: Int = WifiPcClient.DEFAULT_VIDEO_PORT
     private var activeAudioPort: Int = WifiPcClient.DEFAULT_AUDIO_PORT
+    private var activeHubPort: Int = WifiPcClient.DEFAULT_HUB_PORT
     private var streamVideoEnabled: Boolean = true
     private var streamAudioEnabled: Boolean = true
     private var surfaceReady: Boolean = false
@@ -170,6 +190,7 @@ class MainActivity : AppCompatActivity(),
         wifiPcClient = WifiPcClient(this, this)
         videoStreamPlayer = VideoStreamPlayer(this)
         audioStreamPlayer = AudioStreamPlayer()
+        hubApiClient = HubApiClient()
 
         gyroController = GyroController(
             context = this,
@@ -189,7 +210,8 @@ class MainActivity : AppCompatActivity(),
             holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     surfaceReady = true
-                    if (connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+                    if (currentScreen == AppScreen.CONTROLLER_PLAY &&
+                        connectionMode == ConnectionMode.WIFI_STREAM_PC &&
                         connectionState == ConnectionState.CONNECTED &&
                         streamVideoEnabled &&
                         !activePcIp.isNullOrBlank()
@@ -234,12 +256,40 @@ class MainActivity : AppCompatActivity(),
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+
+        ps5HubView = Ps5HubView(this).apply {
+            listener = this@MainActivity
+        }
+        rootFrame.addView(
+            ps5HubView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         setContentView(rootFrame)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (currentScreen == AppScreen.CONTROLLER_PLAY) {
+                    onHubButtonClicked()
+                } else {
+                    finish()
+                }
+            }
+        })
 
         loadPreferences()
         if (hasBluetoothPermissions() && connectionMode == ConnectionMode.DIRECT_HID) {
             hidManager.initializeProxy()
         }
+
+        if (!lastPcIp.isNullOrBlank()) {
+            activePcIp = lastPcIp
+            ps5HubView.setConnectionInfo(lastPcIp, activeHubPort, null, isConnected = false)
+            refreshHubLibrary()
+        }
+        autoDiscoverPcForHub()
     }
 
     @Suppress("DEPRECATION")
@@ -263,11 +313,14 @@ class MainActivity : AppCompatActivity(),
         if (hapticEngine.settings.gyroEnabled && gyroController.isAvailable) {
             gyroController.start()
         }
-        if (connectionMode == ConnectionMode.WIFI_STREAM_PC &&
+        if (currentScreen == AppScreen.CONTROLLER_PLAY &&
+            connectionMode == ConnectionMode.WIFI_STREAM_PC &&
             connectionState == ConnectionState.CONNECTED &&
             !activePcIp.isNullOrBlank()
         ) {
             startMediaStreamsIfNeeded()
+        } else if (currentScreen == AppScreen.HUB && !activePcIp.isNullOrBlank()) {
+            refreshHubLibrary()
         }
     }
 
@@ -284,11 +337,13 @@ class MainActivity : AppCompatActivity(),
 
     override fun onDestroy() {
         super.onDestroy()
+        uiHandler.removeCallbacksAndMessages(null)
         gyroController.stop()
         wifiPcClient.stopDiscovery()
         wifiPcClient.disconnect()
         videoStreamPlayer.stop()
         audioStreamPlayer.stop()
+        hubApiClient.shutdown()
         rfcommClient.disconnect()
         hidManager.release()
         hapticEngine.stopRumble()
@@ -339,6 +394,36 @@ class MainActivity : AppCompatActivity(),
 
             transport.sendState(mappedOutputState)
         }
+    }
+
+    override fun onHubButtonClicked() {
+        val ip = activePcIp
+        val options = if (!ip.isNullOrBlank()) {
+            arrayOf(
+                "Voltar ao Hub PS5 (Manter jogo aberto no PC)",
+                "Fechar jogo no PC e voltar ao Hub PS5",
+                "Continuar jogando"
+            )
+        } else {
+            arrayOf(
+                "Voltar ao Hub PS5",
+                "Continuar jogando"
+            )
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Hub PlayStation")
+            .setItems(options) { _, idx ->
+                if (!ip.isNullOrBlank()) {
+                    when (idx) {
+                        0 -> returnToHub(stopRunningGame = false)
+                        1 -> returnToHub(stopRunningGame = true)
+                    }
+                } else if (idx == 0) {
+                    returnToHub(stopRunningGame = false)
+                }
+            }
+            .show()
     }
 
     override fun onBluetoothButtonClicked() {
@@ -458,13 +543,15 @@ class MainActivity : AppCompatActivity(),
             },
             onStartWifiScan = { startWifiDiscovery() },
             onStopWifiScan = { wifiPcClient.stopDiscovery() },
-            onConnectWifi = { ip, ctrlPort, vidPort, audPort, displayName ->
+            onConnectWifi = { ip, ctrlPort, vidPort, audPort, hubPort, displayName ->
                 val cleanIp = ip.trim()
                 if (cleanIp.isNotEmpty()) {
                     lastPcIp = cleanIp
                     activePcIp = cleanIp
+                    activeControlPort = ctrlPort
                     activeVideoPort = vidPort
                     activeAudioPort = audPort
+                    activeHubPort = hubPort
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_LAST_PC_IP, cleanIp)
                         .putString(KEY_MODE, ConnectionMode.WIFI_STREAM_PC.name)
@@ -474,6 +561,7 @@ class MainActivity : AppCompatActivity(),
                 stopAllStreamsAndTransports(exceptWifi = true)
                 activeTransport = wifiPcClient
                 wifiPcClient.connectWifi(cleanIp, ctrlPort, displayName)
+                refreshHubLibrary()
             },
             onConnectBluetoothRequested = { mode, device ->
                 ensureBluetoothEnabledAndRun {
@@ -585,10 +673,15 @@ class MainActivity : AppCompatActivity(),
                 prevState != ConnectionState.CONNECTED &&
                 connectionMode == ConnectionMode.WIFI_STREAM_PC
             ) {
-                startMediaStreamsIfNeeded()
                 connectionDialogHandle?.dismiss()
-                if (streamVideoEnabled) {
-                    Toast.makeText(this, "Conectado! Iniciando tela e som do PC...", Toast.LENGTH_SHORT).show()
+                refreshHubLibrary()
+                if (currentScreen == AppScreen.CONTROLLER_PLAY) {
+                    startMediaStreamsIfNeeded()
+                    if (streamVideoEnabled) {
+                        Toast.makeText(this, "Conectado! Iniciando tela e som do PC...", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(this, "PC conectado ao Hub PS5!", Toast.LENGTH_SHORT).show()
                 }
             } else if (state == ConnectionState.DISCONNECTED || state == ConnectionState.ERROR) {
                 hapticEngine.stopRumble()
@@ -597,6 +690,188 @@ class MainActivity : AppCompatActivity(),
                 videoSurfaceView.visibility = View.GONE
                 controllerView.isStreamingOverlay = false
                 controllerView.streamFpsText = ""
+            }
+        }
+    }
+
+    // =====================================================================
+    // PS5 HOME HUB CALLBACKS & TRANSITIONS
+    // =====================================================================
+
+    private fun autoDiscoverPcForHub() {
+        wifiPcClient.startDiscovery(
+            onPcFound = { pc ->
+                if (activePcIp.isNullOrBlank() || activePcIp == pc.ip) {
+                    activePcIp = pc.ip
+                    lastPcIp = pc.ip
+                    activeControlPort = pc.controlPort
+                    activeVideoPort = pc.videoPort
+                    activeAudioPort = pc.audioPort
+                    activeHubPort = pc.hubPort
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putString(KEY_LAST_PC_IP, pc.ip)
+                        .apply()
+                    if (connectionMode == ConnectionMode.WIFI_STREAM_PC && !wifiPcClient.isConnected()) {
+                        activeTransport = wifiPcClient
+                        wifiPcClient.connectWifi(pc.ip, pc.controlPort, pc.name)
+                    }
+                    refreshHubLibrary()
+                }
+                connectionDialogHandle?.addDiscoveredWifiPc(pc)
+            },
+            onFinished = {
+                connectionDialogHandle?.onWifiDiscoveryFinished()
+            }
+        )
+    }
+
+    private fun refreshHubLibrary() {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.fetchLibrary(ip, activeHubPort) { result ->
+            result.onSuccess { snapshot ->
+                ps5HubView.setLibraryData(hubApiClient, ip, activeHubPort, snapshot)
+            }
+        }
+    }
+
+    private fun enterPlayMode(withVideoStream: Boolean) {
+        currentScreen = AppScreen.CONTROLLER_PLAY
+        ps5HubView.visibility = View.GONE
+        if (withVideoStream) {
+            val ip = activePcIp ?: lastPcIp
+            if (ip != null && (!wifiPcClient.isConnected() || activeTransport !== wifiPcClient)) {
+                connectionMode = ConnectionMode.WIFI_STREAM_PC
+                activeTransport = wifiPcClient
+                wifiPcClient.connectWifi(ip, activeControlPort, null)
+            }
+            applyLiveStreamToggles()
+        } else {
+            videoStreamPlayer.stop()
+            audioStreamPlayer.stop()
+            videoSurfaceView.visibility = View.GONE
+            controllerView.isStreamingOverlay = false
+            controllerView.streamFpsText = ""
+        }
+    }
+
+    private fun returnToHub(stopRunningGame: Boolean) {
+        val ip = activePcIp
+        if (stopRunningGame && !ip.isNullOrBlank()) {
+            hubApiClient.stopRunningGame(ip, activeHubPort) {
+                refreshHubLibrary()
+            }
+        }
+        currentScreen = AppScreen.HUB
+        videoStreamPlayer.stop()
+        audioStreamPlayer.stop()
+        videoSurfaceView.visibility = View.GONE
+        controllerView.resetAllInputs()
+        controllerView.isStreamingOverlay = false
+        controllerView.streamFpsText = ""
+        ps5HubView.hideLaunchingOverlay()
+        ps5HubView.visibility = View.VISIBLE
+        refreshHubLibrary()
+    }
+
+    override fun onConnectPcClicked() {
+        openConnectionDialog()
+    }
+
+    override fun onAddGameClicked() {
+        val ip = activePcIp ?: lastPcIp
+        if (ip.isNullOrBlank()) {
+            Toast.makeText(this, "Conecte-se ao PC pelo Wi-Fi primeiro!", Toast.LENGTH_SHORT).show()
+            openConnectionDialog()
+            return
+        }
+        PcGameAddDialog.show(this, ip, activeHubPort, hubApiClient) {
+            hubApiClient.clearImageCache()
+            refreshHubLibrary()
+        }
+    }
+
+    override fun onRefreshClicked() {
+        hubApiClient.clearImageCache()
+        if (activePcIp.isNullOrBlank()) {
+            autoDiscoverPcForHub()
+        } else {
+            refreshHubLibrary()
+        }
+    }
+
+    override fun onSettingsClicked() {
+        onSettingsButtonClicked()
+    }
+
+    override fun onOpenDesktopStreamClicked() {
+        val ip = activePcIp ?: lastPcIp
+        if (ip.isNullOrBlank()) {
+            Toast.makeText(this, "Conecte ao PC primeiro!", Toast.LENGTH_SHORT).show()
+            openConnectionDialog()
+            return
+        }
+        activePcIp = ip
+        streamVideoEnabled = true
+        enterPlayMode(withVideoStream = true)
+    }
+
+    override fun onOpenControllerOnlyClicked() {
+        enterPlayMode(withVideoStream = false)
+    }
+
+    override fun onScanSteamClicked() {
+        val ip = activePcIp ?: lastPcIp
+        if (ip.isNullOrBlank()) {
+            Toast.makeText(this, "Conecte ao PC primeiro!", Toast.LENGTH_SHORT).show()
+            openConnectionDialog()
+            return
+        }
+        Toast.makeText(this, "Buscando jogos da Steam no PC...", Toast.LENGTH_SHORT).show()
+        hubApiClient.scanSteam(ip, activeHubPort) { ok, added ->
+            if (ok) {
+                Toast.makeText(this, "Steam: $added jogo(s) adicionado(s)!", Toast.LENGTH_SHORT).show()
+                refreshHubLibrary()
+            } else {
+                Toast.makeText(this, "Não foi possível conectar ao PC ($ip).", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    override fun onLaunchGame(game: PcGameItem) {
+        val ip = activePcIp ?: lastPcIp
+        if (ip.isNullOrBlank()) {
+            Toast.makeText(this, "Conecte ao PC primeiro!", Toast.LENGTH_SHORT).show()
+            openConnectionDialog()
+            return
+        }
+        activePcIp = ip
+        ps5HubView.showLaunchingOverlay(game.name)
+
+        if (!wifiPcClient.isConnected() || activeTransport !== wifiPcClient) {
+            connectionMode = ConnectionMode.WIFI_STREAM_PC
+            activeTransport = wifiPcClient
+            wifiPcClient.connectWifi(ip, activeControlPort, null)
+        }
+
+        hubApiClient.launchGame(ip, activeHubPort, game.id) { ok, msg ->
+            if (!ok) {
+                ps5HubView.hideLaunchingOverlay()
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                return@launchGame
+            }
+            uiHandler.postDelayed({
+                ps5HubView.hideLaunchingOverlay()
+                enterPlayMode(withVideoStream = streamVideoEnabled)
+            }, 1600L)
+        }
+    }
+
+    override fun onDeleteGame(game: PcGameItem) {
+        val ip = activePcIp ?: lastPcIp ?: return
+        hubApiClient.deleteGame(ip, activeHubPort, game.id) { ok ->
+            if (ok) {
+                Toast.makeText(this, "'${game.name}' removido.", Toast.LENGTH_SHORT).show()
+                refreshHubLibrary()
             }
         }
     }

@@ -48,6 +48,7 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     interface Listener {
         fun onControllerStateChanged(state: ControllerState)
+        fun onHubButtonClicked()
         fun onBluetoothButtonClicked()
         fun onSettingsButtonClicked()
         fun onEditLayoutClicked()
@@ -120,6 +121,7 @@ class DualSenseControllerView @JvmOverloads constructor(
     private val micMuteRect = RectF()
     private val l3Rect = RectF()
     private val r3Rect = RectF()
+    private val hubIconRect = RectF()
     private val editIconRect = RectF()
     private val btIconRect = RectF()
     private val settingsIconRect = RectF()
@@ -202,7 +204,7 @@ class DualSenseControllerView @JvmOverloads constructor(
     private enum class Zone {
         LEFT_STICK, RIGHT_STICK, DPAD, FACE_CLUSTER,
         L1, R1, L2, R2, CREATE, OPTIONS, PS, TOUCHPAD, MIC_MUTE, L3, R3,
-        UI_EDIT, UI_BT, UI_SETTINGS
+        UI_HUB, UI_EDIT, UI_BT, UI_SETTINGS
     }
 
     private data class PointerAssignment(
@@ -459,6 +461,12 @@ class DualSenseControllerView @JvmOverloads constructor(
             btIconRect.left - iconSize - barPad * 0.45f,
             settingsIconRect.top,
             btIconRect.left - barPad * 0.45f,
+            settingsIconRect.bottom
+        )
+        hubIconRect.set(
+            editIconRect.left - iconSize - barPad * 0.45f,
+            settingsIconRect.top,
+            editIconRect.left - barPad * 0.45f,
             settingsIconRect.bottom
         )
 
@@ -764,7 +772,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         uiTextPaint.color = Color.parseColor("#EDF2FA")
         uiTextPaint.textSize = statusPillRect.height() * 0.36f
         uiTextPaint.textAlign = Paint.Align.LEFT
-        val maxTextWidth = editIconRect.left - (dotX + statusPillRect.height() * 0.42f)
+        val maxTextWidth = hubIconRect.left - (dotX + statusPillRect.height() * 0.42f)
         val prefix = if (settings.gyroEnabled && !isEditMode) "GYRO • " else ""
         val fpsPrefix = if (isStreamingOverlay && streamFpsText.isNotBlank() && !isEditMode) "$streamFpsText • " else ""
         var display = if (isEditMode) "Editando Layout" else "$prefix$fpsPrefix$statusText"
@@ -774,6 +782,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         val textBaseline = dotY - (uiTextPaint.descent() + uiTextPaint.ascent()) * 0.5f
         canvas.drawText(display, dotX + statusPillRect.height() * 0.32f, textBaseline, uiTextPaint)
 
+        drawHeaderActionIcon(canvas, hubIconRect, kind = 3)
         drawHeaderActionIcon(canvas, editIconRect, kind = 0)
         drawHeaderActionIcon(canvas, btIconRect, kind = 1)
         drawHeaderActionIcon(canvas, settingsIconRect, kind = 2)
@@ -814,6 +823,19 @@ class DualSenseControllerView @JvmOverloads constructor(
                 tmpPath.lineTo(cx, cy - s * 0.9f)
                 tmpPath.lineTo(cx + s * 0.45f, cy - s * 0.45f)
                 tmpPath.lineTo(cx - s * 0.45f, cy + s * 0.45f)
+                canvas.drawPath(tmpPath, symbolPaint)
+            }
+            3 -> { // Hub PS5 Home house icon
+                val s = radius * 0.46f
+                tmpPath.reset()
+                tmpPath.moveTo(cx, cy - s * 0.95f)
+                tmpPath.lineTo(cx + s * 0.95f, cy - s * 0.05f)
+                tmpPath.lineTo(cx + s * 0.62f, cy - s * 0.05f)
+                tmpPath.lineTo(cx + s * 0.62f, cy + s * 0.85f)
+                tmpPath.lineTo(cx - s * 0.62f, cy + s * 0.85f)
+                tmpPath.lineTo(cx - s * 0.62f, cy - s * 0.05f)
+                tmpPath.lineTo(cx - s * 0.95f, cy - s * 0.05f)
+                tmpPath.close()
                 canvas.drawPath(tmpPath, symbolPaint)
             }
             else -> { // Settings gear
@@ -1459,6 +1481,11 @@ class DualSenseControllerView @JvmOverloads constructor(
     }
 
     private fun handlePointerDown(pointerId: Int, x: Float, y: Float) {
+        if (hubIconRect.contains(x, y)) {
+            pointerMap[pointerId] = PointerAssignment(Zone.UI_HUB)
+            hapticEngine?.onFaceButtonPress()
+            return
+        }
         if (editIconRect.contains(x, y)) {
             pointerMap[pointerId] = PointerAssignment(Zone.UI_EDIT)
             hapticEngine?.onFaceButtonPress()
@@ -1648,6 +1675,7 @@ class DualSenseControllerView @JvmOverloads constructor(
     private fun handlePointerUp(pointerId: Int) {
         val assign = pointerMap.remove(pointerId) ?: return
         when (assign.zone) {
+            Zone.UI_HUB -> listener?.onHubButtonClicked()
             Zone.UI_EDIT -> listener?.onEditLayoutClicked()
             Zone.UI_BT -> listener?.onBluetoothButtonClicked()
             Zone.UI_SETTINGS -> listener?.onSettingsButtonClicked()

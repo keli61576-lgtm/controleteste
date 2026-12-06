@@ -47,7 +47,7 @@ object ConnectionDialog {
         onStreamTogglesChanged: (video: Boolean, audio: Boolean) -> Unit,
         onStartWifiScan: () -> Unit,
         onStopWifiScan: () -> Unit,
-        onConnectWifi: (ip: String, ctrlPort: Int, vidPort: Int, audPort: Int, displayName: String?) -> Unit,
+        onConnectWifi: (ip: String, ctrlPort: Int, vidPort: Int, audPort: Int, hubPort: Int, displayName: String?) -> Unit,
         onConnectBluetoothRequested: (ConnectionMode, BluetoothDevice) -> Unit,
         onDisconnectRequested: () -> Unit,
         onModeChanged: (ConnectionMode) -> Unit
@@ -206,7 +206,7 @@ object ConnectionDialog {
                 onStopWifiScan()
                 val ip = ipInput.text?.toString().orEmpty().trim()
                 renderStatus(ConnectionState.CONNECTING, "Conectando Wi-Fi em $ip...")
-                onConnectWifi(ip, 45821, 45822, 45823, null)
+                onConnectWifi(ip, 45821, 45822, 45823, 45824, null)
             }
         }
         ipRow.addView(ipInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
@@ -400,7 +400,7 @@ object ConnectionDialog {
                         onStopWifiScan()
                         ipInput.setText(pc.ip)
                         renderStatus(ConnectionState.CONNECTING, "Conectando Wi-Fi em ${pc.name}...")
-                        onConnectWifi(pc.ip, pc.controlPort, pc.videoPort, pc.audioPort, pc.name)
+                        onConnectWifi(pc.ip, pc.controlPort, pc.videoPort, pc.audioPort, pc.hubPort, pc.name)
                     }
                 }
                 wifiList.addView(itemBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

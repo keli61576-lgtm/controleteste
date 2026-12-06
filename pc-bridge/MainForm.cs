@@ -25,6 +25,10 @@ public sealed class MainForm : Form
     private readonly VideoStreamService _video;
     private readonly AudioStreamService _audio;
     private readonly PcPrivacyService _privacy;
+    private readonly GameLibraryService _library;
+    private readonly HubHttpServer _hubServer;
+
+    private readonly Button _btnGameLibrary;
 
     private readonly Label _driverStatusLabel;
     private readonly Label _btStatusLabel;
@@ -67,6 +71,9 @@ public sealed class MainForm : Form
         _video = new VideoStreamService();
         _audio = new AudioStreamService();
         _privacy = new PcPrivacyService(this);
+        _library = new GameLibraryService();
+        _library.Load();
+        _hubServer = new HubHttpServer(_library);
 
         // Header panel
         var header = new Panel
@@ -92,8 +99,35 @@ public sealed class MainForm : Form
             AutoSize = true,
             Location = new Point(19, 41)
         };
+        _btnGameLibrary = new Button
+        {
+            Text = $"Biblioteca de Jogos ({_library.GetGamesSnapshot().Count})",
+            Location = new Point(552, 18),
+            Size = new Size(230, 36),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(0, 120, 255),
+            ForeColor = Color.White,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        _btnGameLibrary.FlatAppearance.BorderSize = 0;
+        _btnGameLibrary.Click += (_, _) =>
+        {
+            using var dlg = new GameLibraryForm(_library);
+            dlg.ShowDialog(this);
+        };
         header.Controls.Add(title);
         header.Controls.Add(subtitle);
+        header.Controls.Add(_btnGameLibrary);
+
+        _library.LibraryChanged += () => BeginInvoke(() =>
+        {
+            _btnGameLibrary.Text = $"Biblioteca de Jogos ({_library.GetGamesSnapshot().Count})";
+        });
+        _hubServer.LaunchRequested += gameName => BeginInvoke(() =>
+        {
+            _streamStatusLabel.Text = $"Hub PS5 iniciou: {gameName}";
+        });
 
         // Status card
         var statusGroup = new GroupBox
@@ -166,6 +200,7 @@ public sealed class MainForm : Form
             _wifi.Start();
             _video.Start();
             _audio.Start();
+            _hubServer.Start();
             _bluetooth.Start();
         };
 
@@ -439,6 +474,7 @@ public sealed class MainForm : Form
             _wifi.Start();
             _video.Start();
             _audio.Start();
+            _hubServer.Start();
             _bluetooth.Start();
         };
     }
@@ -515,6 +551,7 @@ public sealed class MainForm : Form
         try { UnregisterHotKey(Handle, HOTKEY_ID_PRIVACY); } catch { }
         _uiTimer.Stop();
         _privacy.Dispose();
+        _hubServer.Dispose();
         _audio.Dispose();
         _video.Dispose();
         _wifi.Dispose();
