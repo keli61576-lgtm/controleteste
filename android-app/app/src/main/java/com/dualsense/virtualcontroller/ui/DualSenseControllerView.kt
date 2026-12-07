@@ -181,6 +181,13 @@ class DualSenseControllerView @JvmOverloads constructor(
     private var hwL2Pressed = false
     private var hwR2Pressed = false
 
+    // External tilt-steering visual offsets (-1..1)
+    @Volatile
+    private var externalLeftTiltX = 0f
+
+    @Volatile
+    private var externalRightTiltX = 0f
+
     // Adaptive trigger step tracking (0..3)
     private var l2Step = 0
     private var r2Step = 0
@@ -293,6 +300,16 @@ class DualSenseControllerView @JvmOverloads constructor(
         lightbarB = b.coerceIn(0, 255)
         hasCustomLightbar = (lightbarR + lightbarG + lightbarB) > 15
         postInvalidateOnAnimation()
+    }
+
+    fun setExternalStickTilt(leftX: Float, rightX: Float) {
+        val lx = leftX.coerceIn(-1f, 1f)
+        val rx = rightX.coerceIn(-1f, 1f)
+        if (abs(lx - externalLeftTiltX) > 0.008f || abs(rx - externalRightTiltX) > 0.008f) {
+            externalLeftTiltX = lx
+            externalRightTiltX = rx
+            postInvalidateOnAnimation()
+        }
     }
 
     fun setHardwareTriggerState(isLeft: Boolean, pressed: Boolean) {
@@ -726,8 +743,10 @@ class DualSenseControllerView @JvmOverloads constructor(
         val leftScale = layoutConfig.get(ControlGroupId.LEFT_STICK).scale
         val rightScale = layoutConfig.get(ControlGroupId.RIGHT_STICK).scale
         val baseStickR = min(w, h) * 0.145f
-        drawAnalogStick(canvas, leftStickCx, leftStickCy, baseStickR * leftScale, leftStickVisualX, leftStickVisualY, controllerState.l3)
-        drawAnalogStick(canvas, rightStickCx, rightStickCy, baseStickR * rightScale, rightStickVisualX, rightStickVisualY, controllerState.r3)
+        val dispLx = (leftStickVisualX + externalLeftTiltX).coerceIn(-1f, 1f)
+        val dispRx = (rightStickVisualX + externalRightTiltX).coerceIn(-1f, 1f)
+        drawAnalogStick(canvas, leftStickCx, leftStickCy, baseStickR * leftScale, dispLx, leftStickVisualY, controllerState.l3)
+        drawAnalogStick(canvas, rightStickCx, rightStickCy, baseStickR * rightScale, dispRx, rightStickVisualY, controllerState.r3)
 
         if (settings.showDedicatedL3R3 || isEditMode) {
             drawL3R3Pill(canvas, l3Rect, "L3", controllerState.l3, animL3)
@@ -1471,11 +1490,20 @@ class DualSenseControllerView @JvmOverloads constructor(
                         dragLastY = curY
 
                         val cur = layoutConfig.get(selectedGroup)
+                        val before = getGroupBounds(selectedGroup)
                         layoutConfig.set(
                             selectedGroup,
                             GroupTransform(cur.dx + deltaDx, cur.dy + deltaDy, cur.scale)
                         )
                         recomputeGeometry()
+                        val after = getGroupBounds(selectedGroup)
+                        val actualDx = cur.dx + (after.centerX() - before.centerX()) / viewW
+                        val actualDy = cur.dy + (after.centerY() - before.centerY()) / viewH
+                        layoutConfig.set(
+                            selectedGroup,
+                            GroupTransform(actualDx, actualDy, cur.scale)
+                        )
+                        computeEditToolbarRect()
                         invalidate()
                     }
                 }

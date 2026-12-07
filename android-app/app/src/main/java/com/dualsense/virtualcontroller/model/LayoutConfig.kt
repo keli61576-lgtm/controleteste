@@ -31,9 +31,9 @@ class LayoutConfig(
 
     fun set(id: ControlGroupId, transform: GroupTransform) {
         transforms[id] = transform.copy(
-            dx = transform.dx.coerceIn(-0.45f, 0.45f),
-            dy = transform.dy.coerceIn(-0.45f, 0.45f),
-            scale = transform.scale.coerceIn(0.65f, 1.45f)
+            dx = transform.dx.coerceIn(-1.0f, 1.0f),
+            dy = transform.dy.coerceIn(-1.0f, 1.0f),
+            scale = transform.scale.coerceIn(0.55f, 1.65f)
         )
     }
 

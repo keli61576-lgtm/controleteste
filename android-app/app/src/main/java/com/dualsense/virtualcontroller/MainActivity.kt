@@ -51,6 +51,7 @@ import com.dualsense.virtualcontroller.model.FeedbackPacket
 import com.dualsense.virtualcontroller.model.GyroMode
 import com.dualsense.virtualcontroller.model.LayoutConfig
 import com.dualsense.virtualcontroller.sensors.GyroController
+import com.dualsense.virtualcontroller.sensors.TiltSteeringController
 import com.dualsense.virtualcontroller.streaming.AudioStreamPlayer
 import com.dualsense.virtualcontroller.streaming.VideoStreamPlayer
 import com.dualsense.virtualcontroller.streaming.WifiPcClient
@@ -99,6 +100,9 @@ class MainActivity : AppCompatActivity(),
         private const val KEY_BLIND_TOUCH_HAPTICS = "blind_touch_haptics"
         private const val KEY_MAGNETIC_HITBOXES = "magnetic_hitboxes"
         private const val KEY_VOLUME_TRIGGERS = "volume_triggers"
+        private const val KEY_TILT_LEFT_STICK = "tilt_left_stick"
+        private const val KEY_TILT_RIGHT_STICK = "tilt_right_stick"
+        private const val KEY_TILT_SENS = "tilt_sensitivity"
     }
 
     private lateinit var rootFrame: FrameLayout
@@ -107,6 +111,7 @@ class MainActivity : AppCompatActivity(),
     private lateinit var ps5HubView: Ps5HubView
     private lateinit var hapticEngine: HapticEngine
     private lateinit var gyroController: GyroController
+    private lateinit var tiltSteeringController: TiltSteeringController
 
     private var bluetoothAdapter: BluetoothAdapter? = null
     private lateinit var rfcommClient: RfcommBridgeClient
@@ -155,6 +160,9 @@ class MainActivity : AppCompatActivity(),
 
     @Volatile
     private var gyroY = 0f
+
+    @Volatile
+    private var tiltX = 0f
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -210,6 +218,19 @@ class MainActivity : AppCompatActivity(),
             onGyroOutput = { gx, gy ->
                 gyroX = gx
                 gyroY = gy
+                dispatchCombinedState()
+            }
+        )
+        tiltSteeringController = TiltSteeringController(
+            context = this,
+            rotationProvider = { getDisplayRotationSafe() },
+            onTiltOutput = { tx ->
+                tiltX = tx
+                val s = hapticEngine.settings
+                controllerView.setExternalStickTilt(
+                    if (s.tiltLeftStickEnabled) tx else 0f,
+                    if (s.tiltRightStickEnabled) tx else 0f
+                )
                 dispatchCombinedState()
             }
         )
@@ -325,6 +346,10 @@ class MainActivity : AppCompatActivity(),
         if (hapticEngine.settings.gyroEnabled && gyroController.isAvailable) {
             gyroController.start()
         }
+        val st = hapticEngine.settings
+        if ((st.tiltLeftStickEnabled || st.tiltRightStickEnabled) && tiltSteeringController.isAvailable) {
+            tiltSteeringController.start()
+        }
         if (currentScreen == AppScreen.CONTROLLER_PLAY &&
             connectionMode == ConnectionMode.WIFI_STREAM_PC &&
             connectionState == ConnectionState.CONNECTED &&
@@ -341,6 +366,9 @@ class MainActivity : AppCompatActivity(),
         gyroController.stop()
         gyroX = 0f
         gyroY = 0f
+        tiltSteeringController.stop()
+        tiltX = 0f
+        controllerView.setExternalStickTilt(0f, 0f)
         volumeL2Pressed = false
         volumeR2Pressed = false
         controllerView.resetAllInputs()
@@ -353,6 +381,7 @@ class MainActivity : AppCompatActivity(),
         super.onDestroy()
         uiHandler.removeCallbacksAndMessages(null)
         gyroController.stop()
+        tiltSteeringController.stop()
         wifiPcClient.stopDiscovery()
         wifiPcClient.disconnect()
         videoStreamPlayer.stop()
@@ -450,6 +479,13 @@ class MainActivity : AppCompatActivity(),
                         mappedOutputState.lx = (mappedOutputState.lx + gx).coerceIn(-1f, 1f)
                     }
                 }
+            }
+
+            if (settings.tiltLeftStickEnabled && tiltSteeringController.isAvailable) {
+                mappedOutputState.lx = (mappedOutputState.lx + tiltX).coerceIn(-1f, 1f)
+            }
+            if (settings.tiltRightStickEnabled && tiltSteeringController.isAvailable) {
+                mappedOutputState.rx = (mappedOutputState.rx + tiltX).coerceIn(-1f, 1f)
             }
 
             transport.sendState(mappedOutputState)
@@ -1085,6 +1121,15 @@ class MainActivity : AppCompatActivity(),
             gyroX = 0f
             gyroY = 0f
         }
+
+        tiltSteeringController.sensitivity = settings.tiltSensitivity
+        if ((settings.tiltLeftStickEnabled || settings.tiltRightStickEnabled) && tiltSteeringController.isAvailable) {
+            tiltSteeringController.start()
+        } else {
+            tiltSteeringController.stop()
+            tiltX = 0f
+            controllerView.setExternalStickTilt(0f, 0f)
+        }
     }
 
     private fun loadPreferences() {
@@ -1127,7 +1172,10 @@ class MainActivity : AppCompatActivity(),
             videoStretchFullscreen = prefs.getBoolean(KEY_VIDEO_STRETCH, false),
             blindTouchHapticsEnabled = prefs.getBoolean(KEY_BLIND_TOUCH_HAPTICS, true),
             magneticHitboxesEnabled = prefs.getBoolean(KEY_MAGNETIC_HITBOXES, true),
-            volumeButtonsAsTriggers = prefs.getBoolean(KEY_VOLUME_TRIGGERS, true)
+            volumeButtonsAsTriggers = prefs.getBoolean(KEY_VOLUME_TRIGGERS, true),
+            tiltLeftStickEnabled = prefs.getBoolean(KEY_TILT_LEFT_STICK, false),
+            tiltRightStickEnabled = prefs.getBoolean(KEY_TILT_RIGHT_STICK, false),
+            tiltSensitivity = prefs.getFloat(KEY_TILT_SENS, 1.1f)
         )
         applySettings(loaded)
     }
@@ -1159,6 +1207,9 @@ class MainActivity : AppCompatActivity(),
             .putBoolean(KEY_BLIND_TOUCH_HAPTICS, s.blindTouchHapticsEnabled)
             .putBoolean(KEY_MAGNETIC_HITBOXES, s.magneticHitboxesEnabled)
             .putBoolean(KEY_VOLUME_TRIGGERS, s.volumeButtonsAsTriggers)
+            .putBoolean(KEY_TILT_LEFT_STICK, s.tiltLeftStickEnabled)
+            .putBoolean(KEY_TILT_RIGHT_STICK, s.tiltRightStickEnabled)
+            .putFloat(KEY_TILT_SENS, s.tiltSensitivity)
             .apply()
     }
 }

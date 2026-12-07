@@ -242,7 +242,31 @@ object SettingsDialog {
             }
         }
 
-        // 4. Blind-Touch Haptics, Magnetic Hitboxes & Volume Triggers
+        // 4. Steering-Wheel Tilt Section (Left / Right Stick)
+        addSectionTitle("Volante por Inclinação (Jogos de Corrida)")
+        addSwitch("Inclinar Celular -> Analógico Esquerdo (Volante)", working.tiltLeftStickEnabled) {
+            working = working.copy(tiltLeftStickEnabled = it)
+        }
+        addSwitch("Inclinar Celular -> Analógico Direito (Câmera / Direção)", working.tiltRightStickEnabled) {
+            working = working.copy(tiltRightStickEnabled = it)
+        }
+        val tiltSensInit = ((working.tiltSensitivity - 0.5f) / 2.0f * 20f).roundToInt()
+        addSlider(
+            label = "Sensibilidade do Volante (Inclinação)",
+            progress = tiltSensInit,
+            max = 20,
+            formatter = { String.format("%.1fx", 0.5f + it * 0.1f) }
+        ) { p ->
+            working = working.copy(tiltSensitivity = 0.5f + p * 0.1f)
+        }
+        container.addView(TextView(context).apply {
+            text = "Vire o celular deitado para esquerda ou direita para girar o analógico ativado."
+            setTextColor(Color.parseColor("#8FA0BC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), 0, 0, dp(4))
+        })
+
+        // 5. Blind-Touch Haptics, Magnetic Hitboxes & Volume Triggers
         addSectionTitle("Jogar Sem Olhar (Tato e Botões de Volume)")
         addSwitch("Botões de Volume como Gatilhos (Vol+ = R2 / Vol- = L2)", working.volumeButtonsAsTriggers) {
             working = working.copy(volumeButtonsAsTriggers = it)

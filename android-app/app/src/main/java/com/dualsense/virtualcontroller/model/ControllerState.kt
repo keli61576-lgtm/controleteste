@@ -238,5 +238,8 @@ data class ControllerSettings(
     val videoStretchFullscreen: Boolean = false,
     val blindTouchHapticsEnabled: Boolean = true,
     val magneticHitboxesEnabled: Boolean = true,
-    val volumeButtonsAsTriggers: Boolean = true
+    val volumeButtonsAsTriggers: Boolean = true,
+    val tiltLeftStickEnabled: Boolean = false,
+    val tiltRightStickEnabled: Boolean = false,
+    val tiltSensitivity: Float = 1.1f
 )
