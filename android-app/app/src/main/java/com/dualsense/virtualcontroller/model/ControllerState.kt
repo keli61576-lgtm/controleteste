@@ -235,5 +235,8 @@ data class ControllerSettings(
     val gyroSensitivity: Float = 1.4f,
     val gyroInvertY: Boolean = false,
     val overlayOpacity: Float = 0.55f,
-    val videoStretchFullscreen: Boolean = false
+    val videoStretchFullscreen: Boolean = false,
+    val blindTouchHapticsEnabled: Boolean = true,
+    val magneticHitboxesEnabled: Boolean = true,
+    val volumeButtonsAsTriggers: Boolean = true
 )

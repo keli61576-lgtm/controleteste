@@ -172,6 +172,14 @@ class DualSenseControllerView @JvmOverloads constructor(
     private var rightStickVisualY = 0f
     private var leftStickEdgeFired = false
     private var rightStickEdgeFired = false
+    private var leftStickLeftCenter = false
+    private var rightStickLeftCenter = false
+    private var leftStickRimSector = -1
+    private var rightStickRimSector = -1
+
+    // Hardware trigger state (physical Volume- = L2 / Volume+ = R2)
+    private var hwL2Pressed = false
+    private var hwR2Pressed = false
 
     // Adaptive trigger step tracking (0..3)
     private var l2Step = 0
@@ -287,14 +295,39 @@ class DualSenseControllerView @JvmOverloads constructor(
         postInvalidateOnAnimation()
     }
 
+    fun setHardwareTriggerState(isLeft: Boolean, pressed: Boolean) {
+        if (isLeft) {
+            hwL2Pressed = pressed
+            if (!hasPointerInZone(Zone.L2)) {
+                controllerState.l2 = if (pressed) 1f else 0f
+            } else if (pressed) {
+                controllerState.l2 = 1f
+            }
+        } else {
+            hwR2Pressed = pressed
+            if (!hasPointerInZone(Zone.R2)) {
+                controllerState.r2 = if (pressed) 1f else 0f
+            } else if (pressed) {
+                controllerState.r2 = 1f
+            }
+        }
+        scheduleAnimation()
+    }
+
     fun resetAllInputs() {
         pointerMap.clear()
+        hwL2Pressed = false
+        hwR2Pressed = false
         doubleTapL3Active = false
         doubleTapR3Active = false
         doubleTapL3PointerId = MotionEvent.INVALID_POINTER_ID
         doubleTapR3PointerId = MotionEvent.INVALID_POINTER_ID
         leftStickEdgeFired = false
         rightStickEdgeFired = false
+        leftStickLeftCenter = false
+        rightStickLeftCenter = false
+        leftStickRimSector = -1
+        rightStickRimSector = -1
         l2Step = 0
         r2Step = 0
         controllerState.reset()
@@ -1502,17 +1535,24 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        if (hitRectExpanded(l2Rect, x, y, 16f)) {
+        val mag = settings.magneticHitboxesEnabled
+        val shoulderPad = if (mag) 24f else 14f
+        val triggerPad = if (mag) 24f else 16f
+        val stickMult = if (mag) 1.45f else 1.25f
+        val dpadMult = if (mag) 1.55f else 1.20f
+        val faceMarginMult = if (mag) 1.70f else 1.25f
+
+        if (hitRectExpanded(l2Rect, x, y, triggerPad)) {
             pointerMap[pointerId] = PointerAssignment(Zone.L2)
             updateTriggerFromTouch(isLeft = true, y = y)
             return
         }
-        if (hitRectExpanded(r2Rect, x, y, 16f)) {
+        if (hitRectExpanded(r2Rect, x, y, triggerPad)) {
             pointerMap[pointerId] = PointerAssignment(Zone.R2)
             updateTriggerFromTouch(isLeft = false, y = y)
             return
         }
-        if (hitRectExpanded(l1Rect, x, y, 14f)) {
+        if (hitRectExpanded(l1Rect, x, y, shoulderPad)) {
             pointerMap[pointerId] = PointerAssignment(Zone.L1)
             if (!controllerState.l1) {
                 controllerState.l1 = true
@@ -1522,7 +1562,7 @@ class DualSenseControllerView @JvmOverloads constructor(
             }
             return
         }
-        if (hitRectExpanded(r1Rect, x, y, 14f)) {
+        if (hitRectExpanded(r1Rect, x, y, shoulderPad)) {
             pointerMap[pointerId] = PointerAssignment(Zone.R1)
             if (!controllerState.r1) {
                 controllerState.r1 = true
@@ -1534,7 +1574,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         }
 
         val leftStickR = (min(viewW, viewH) * 0.145f) * layoutConfig.get(ControlGroupId.LEFT_STICK).scale
-        if (hypot(x - leftStickCx, y - leftStickCy) <= leftStickR * 1.25f) {
+        if (hypot(x - leftStickCx, y - leftStickCy) <= leftStickR * stickMult) {
             pointerMap[pointerId] = PointerAssignment(Zone.LEFT_STICK)
             if (settings.doubleTapL3R3) {
                 val now = SystemClock.uptimeMillis()
@@ -1551,7 +1591,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         }
 
         val rightStickR = (min(viewW, viewH) * 0.145f) * layoutConfig.get(ControlGroupId.RIGHT_STICK).scale
-        if (hypot(x - rightStickCx, y - rightStickCy) <= rightStickR * 1.25f) {
+        if (hypot(x - rightStickCx, y - rightStickCy) <= rightStickR * stickMult) {
             pointerMap[pointerId] = PointerAssignment(Zone.RIGHT_STICK)
             if (settings.doubleTapL3R3) {
                 val now = SystemClock.uptimeMillis()
@@ -1584,7 +1624,7 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        if (hypot(x - dpadCx, y - dpadCy) <= dpadRadius * 1.2f) {
+        if (hypot(x - dpadCx, y - dpadCy) <= dpadRadius * dpadMult) {
             val dir = computeDpadDirection(x, y)
             pointerMap[pointerId] = PointerAssignment(Zone.DPAD, dir)
             if (dir != controllerState.dpad) {
@@ -1598,11 +1638,11 @@ class DualSenseControllerView @JvmOverloads constructor(
             return
         }
 
-        if (hypot(x - faceCx, y - faceCy) <= faceOrbit + faceBtnRadius * 1.25f) {
+        if (hypot(x - faceCx, y - faceCy) <= faceOrbit + faceBtnRadius * faceMarginMult) {
             val btnIdx = findClosestFaceButton(x, y)
             if (btnIdx >= 0) {
                 pointerMap[pointerId] = PointerAssignment(Zone.FACE_CLUSTER, btnIdx)
-                syncFaceButtonsFromPointers(fireHaptic = true)
+                syncFaceButtonsFromPointers(fireHaptic = true, newlyPressedHint = btnIdx)
                 return
             }
         }
@@ -1645,7 +1685,10 @@ class DualSenseControllerView @JvmOverloads constructor(
             hapticEngine?.onSystemButtonPress()
             notifyStateChanged()
             scheduleAnimation()
+            return
         }
+
+        hapticEngine?.onMissedTouchFeedback()
     }
 
     private fun handlePointerMove(pointerId: Int, x: Float, y: Float) {
@@ -1683,6 +1726,8 @@ class DualSenseControllerView @JvmOverloads constructor(
                 controllerState.lx = 0f
                 controllerState.ly = 0f
                 leftStickEdgeFired = false
+                leftStickLeftCenter = false
+                leftStickRimSector = -1
                 if (pointerId == doubleTapL3PointerId) {
                     doubleTapL3Active = false
                     doubleTapL3PointerId = MotionEvent.INVALID_POINTER_ID
@@ -1695,6 +1740,8 @@ class DualSenseControllerView @JvmOverloads constructor(
                 controllerState.rx = 0f
                 controllerState.ry = 0f
                 rightStickEdgeFired = false
+                rightStickLeftCenter = false
+                rightStickRimSector = -1
                 if (pointerId == doubleTapR3PointerId) {
                     doubleTapR3Active = false
                     doubleTapR3PointerId = MotionEvent.INVALID_POINTER_ID
@@ -1705,27 +1752,33 @@ class DualSenseControllerView @JvmOverloads constructor(
             }
             Zone.L2 -> {
                 if (!hasPointerInZone(Zone.L2)) {
-                    controllerState.l2 = 0f
+                    controllerState.l2 = if (hwL2Pressed) 1f else 0f
                     l2Step = 0
+                    hapticEngine?.onBumperRelease()
                     notifyStateChanged()
                     scheduleAnimation()
                 }
             }
             Zone.R2 -> {
                 if (!hasPointerInZone(Zone.R2)) {
-                    controllerState.r2 = 0f
+                    controllerState.r2 = if (hwR2Pressed) 1f else 0f
                     r2Step = 0
+                    hapticEngine?.onBumperRelease()
                     notifyStateChanged()
                     scheduleAnimation()
                 }
             }
             Zone.L1 -> {
-                controllerState.l1 = hasPointerInZone(Zone.L1)
+                val stillHeld = hasPointerInZone(Zone.L1)
+                if (controllerState.l1 && !stillHeld) hapticEngine?.onBumperRelease()
+                controllerState.l1 = stillHeld
                 notifyStateChanged()
                 scheduleAnimation()
             }
             Zone.R1 -> {
-                controllerState.r1 = hasPointerInZone(Zone.R1)
+                val stillHeld = hasPointerInZone(Zone.R1)
+                if (controllerState.r1 && !stillHeld) hapticEngine?.onBumperRelease()
+                controllerState.r1 = stillHeld
                 notifyStateChanged()
                 scheduleAnimation()
             }
@@ -1772,7 +1825,7 @@ class DualSenseControllerView @JvmOverloads constructor(
 
     private fun hasPointerInZone(zone: Zone): Boolean = pointerMap.values.any { it.zone == zone }
 
-    private fun syncFaceButtonsFromPointers(fireHaptic: Boolean) {
+    private fun syncFaceButtonsFromPointers(fireHaptic: Boolean, newlyPressedHint: Int = -1) {
         val activeButtons = HashSet<Int>()
         for (p in pointerMap.values) {
             if (p.zone == Zone.FACE_CLUSTER && p.subState in 0..3) {
@@ -1784,10 +1837,13 @@ class DualSenseControllerView @JvmOverloads constructor(
         val newCross = 2 in activeButtons
         val newSquare = 3 in activeButtons
 
-        val anyNewlyPressed = (newTriangle && !controllerState.triangle) ||
-            (newCircle && !controllerState.circle) ||
-            (newCross && !controllerState.cross) ||
-            (newSquare && !controllerState.square)
+        val newlyPressedIdx = when {
+            newTriangle && !controllerState.triangle -> 0
+            newCircle && !controllerState.circle -> 1
+            newCross && !controllerState.cross -> 2
+            newSquare && !controllerState.square -> 3
+            else -> if (newlyPressedHint in 0..3) newlyPressedHint else -1
+        }
 
         val anyReleased = (!newTriangle && controllerState.triangle) ||
             (!newCircle && controllerState.circle) ||
@@ -1799,8 +1855,8 @@ class DualSenseControllerView @JvmOverloads constructor(
         controllerState.cross = newCross
         controllerState.square = newSquare
 
-        if (fireHaptic && anyNewlyPressed) {
-            hapticEngine?.onFaceButtonPress()
+        if (fireHaptic && newlyPressedIdx >= 0) {
+            hapticEngine?.onFaceButtonPress(newlyPressedIdx)
         } else if (anyReleased) {
             hapticEngine?.onFaceButtonRelease()
         }
@@ -1818,7 +1874,7 @@ class DualSenseControllerView @JvmOverloads constructor(
         )
         var bestIdx = -1
         var bestDist = Float.MAX_VALUE
-        val maxCapture = faceBtnRadius * 1.15f
+        val maxCapture = faceBtnRadius * (if (settings.magneticHitboxesEnabled) 1.85f else 1.15f)
         for (i in centers.indices) {
             val d = hypot(x - centers[i].first, y - centers[i].second)
             if (d < bestDist && d <= maxCapture) {
@@ -1874,27 +1930,61 @@ class DualSenseControllerView @JvmOverloads constructor(
             visY = normY * rawMag
         }
 
+        val rimSector = if (rawMag >= 0.90f) {
+            var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            deg = (deg + 90f + 360f) % 360f
+            (((deg + 45f) / 90f).toInt()) % 4
+        } else -1
+
         if (isLeft) {
             controllerState.lx = mappedX
             controllerState.ly = mappedY
             leftStickVisualX = visX
             leftStickVisualY = visY
-            if (rawMag >= 0.96f && !leftStickEdgeFired) {
+            if (rawMag >= 0.30f) {
+                leftStickLeftCenter = true
+            } else if (leftStickLeftCenter && rawMag <= deadzone + 0.04f) {
+                leftStickLeftCenter = false
+                hapticEngine?.onStickCenterCross()
+            }
+            if (rawMag >= 0.95f && !leftStickEdgeFired) {
                 leftStickEdgeFired = true
                 hapticEngine?.onStickEdgeHit()
             } else if (rawMag < 0.85f) {
                 leftStickEdgeFired = false
+            }
+            if (rimSector >= 0) {
+                if (leftStickRimSector >= 0 && leftStickRimSector != rimSector) {
+                    hapticEngine?.onStickRimNotch()
+                }
+                leftStickRimSector = rimSector
+            } else {
+                leftStickRimSector = -1
             }
         } else {
             controllerState.rx = mappedX
             controllerState.ry = mappedY
             rightStickVisualX = visX
             rightStickVisualY = visY
-            if (rawMag >= 0.96f && !rightStickEdgeFired) {
+            if (rawMag >= 0.30f) {
+                rightStickLeftCenter = true
+            } else if (rightStickLeftCenter && rawMag <= deadzone + 0.04f) {
+                rightStickLeftCenter = false
+                hapticEngine?.onStickCenterCross()
+            }
+            if (rawMag >= 0.95f && !rightStickEdgeFired) {
                 rightStickEdgeFired = true
                 hapticEngine?.onStickEdgeHit()
             } else if (rawMag < 0.85f) {
                 rightStickEdgeFired = false
+            }
+            if (rimSector >= 0) {
+                if (rightStickRimSector >= 0 && rightStickRimSector != rimSector) {
+                    hapticEngine?.onStickRimNotch()
+                }
+                rightStickRimSector = rimSector
+            } else {
+                rightStickRimSector = -1
             }
         }
 

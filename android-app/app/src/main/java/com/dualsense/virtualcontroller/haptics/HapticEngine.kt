@@ -47,6 +47,8 @@ class HapticEngine(context: Context) {
     private var lastLargeMotor = 0
     private var lastSmallMotor = 0
     private var rumbleActive = false
+    private var lastRimNotchMs = 0L
+    private var lastMissedTouchMs = 0L
 
     @Volatile
     var settings: ControllerSettings = ControllerSettings()
@@ -68,18 +70,60 @@ class HapticEngine(context: Context) {
         }
     }
 
-    fun onFaceButtonPress() {
+    fun onFaceButtonPress(buttonIndex: Int = 2) {
         if (!settings.tactileHapticsEnabled || !hasVibrator) return
         if (rumbleActive && (lastLargeMotor > 90 || lastSmallMotor > 90)) return
 
         val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsClickPrimitive) {
+        if (!settings.blindTouchHapticsEnabled) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsClickPrimitive) {
+                val effect = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, strength * 0.85f)
+                    .compose()
+                vibrator?.vibrate(effect)
+            } else {
+                vibrateOneShot(11L, (165 * strength).roundToInt())
+            }
+            return
+        }
+
+        // Distinct blind-touch signatures so thumb differentiates Triangle(0)/Circle(1)/Cross(2)/Square(3)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            supportsClickPrimitive && supportsTickPrimitive && supportsThudPrimitive
+        ) {
+            val comp = VibrationEffect.startComposition()
+            when (buttonIndex) {
+                0 -> comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, strength * 0.72f)
+                1 -> {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, strength * 0.68f)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, strength * 0.42f, 16)
+                }
+                3 -> comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, strength * 0.74f)
+                else -> comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, strength * 0.94f)
+            }
+            vibrator?.vibrate(comp.compose())
+        } else {
+            when (buttonIndex) {
+                0 -> vibrateOneShot(15L, (195 * strength).roundToInt())
+                1 -> vibrateOneShot(9L, (150 * strength).roundToInt())
+                3 -> vibrateOneShot(9L, (165 * strength).roundToInt())
+                else -> vibrateOneShot(12L, (190 * strength).roundToInt())
+            }
+        }
+    }
+
+    fun onBumperRelease() {
+        if (!settings.tactileHapticsEnabled || !hasVibrator) return
+        if (rumbleActive) return
+
+        val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsTickPrimitive) {
             val effect = VibrationEffect.startComposition()
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, strength * 0.85f)
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, strength * 0.42f)
                 .compose()
             vibrator?.vibrate(effect)
         } else {
-            vibrateOneShot(11L, (165 * strength).roundToInt())
+            vibrateOneShot(6L, (75 * strength).roundToInt())
         }
     }
 
@@ -167,9 +211,21 @@ class HapticEngine(context: Context) {
 
     fun onStickEdgeHit() {
         if (!settings.tactileHapticsEnabled || !hasVibrator) return
-        if (rumbleActive) return
+        if (rumbleActive && lastLargeMotor > 90) return
 
         val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
+        if (settings.blindTouchHapticsEnabled) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsThudPrimitive) {
+                val effect = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, strength * 0.65f)
+                    .compose()
+                vibrator?.vibrate(effect)
+            } else {
+                vibrateOneShot(10L, (145 * strength).roundToInt())
+            }
+            return
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsLowTickPrimitive) {
             val effect = VibrationEffect.startComposition()
                 .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, strength * 0.5f)
@@ -178,6 +234,50 @@ class HapticEngine(context: Context) {
         } else {
             vibrateOneShot(6L, (80 * strength).roundToInt())
         }
+    }
+
+    fun onStickCenterCross() {
+        if (!settings.tactileHapticsEnabled || !settings.blindTouchHapticsEnabled || !hasVibrator) return
+        if (rumbleActive) return
+
+        val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsLowTickPrimitive) {
+            val effect = VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, strength * 0.35f)
+                .compose()
+            vibrator?.vibrate(effect)
+        } else {
+            vibrateOneShot(5L, (60 * strength).roundToInt())
+        }
+    }
+
+    fun onStickRimNotch() {
+        if (!settings.tactileHapticsEnabled || !settings.blindTouchHapticsEnabled || !hasVibrator) return
+        if (rumbleActive) return
+        val now = System.currentTimeMillis()
+        if (now - lastRimNotchMs < 45L) return
+        lastRimNotchMs = now
+
+        val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsLowTickPrimitive) {
+            val effect = VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, strength * 0.30f)
+                .compose()
+            vibrator?.vibrate(effect)
+        } else {
+            vibrateOneShot(4L, (50 * strength).roundToInt())
+        }
+    }
+
+    fun onMissedTouchFeedback() {
+        if (!settings.tactileHapticsEnabled || !settings.blindTouchHapticsEnabled || !hasVibrator) return
+        if (rumbleActive) return
+        val now = System.currentTimeMillis()
+        if (now - lastMissedTouchMs < 180L) return
+        lastMissedTouchMs = now
+
+        val strength = settings.hapticStrength.coerceIn(0.15f, 1f)
+        vibrateOneShot(5L, (45 * strength).roundToInt())
     }
 
     fun onSystemButtonPress() {

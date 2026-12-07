@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -95,6 +96,9 @@ class MainActivity : AppCompatActivity(),
         private const val KEY_GYRO_INVERT_Y = "gyro_invert_y"
         private const val KEY_LAYOUT_CONFIG = "layout_config"
         private const val KEY_BUTTON_MAPPING = "button_mapping"
+        private const val KEY_BLIND_TOUCH_HAPTICS = "blind_touch_haptics"
+        private const val KEY_MAGNETIC_HITBOXES = "magnetic_hitboxes"
+        private const val KEY_VOLUME_TRIGGERS = "volume_triggers"
     }
 
     private lateinit var rootFrame: FrameLayout
@@ -136,8 +140,15 @@ class MainActivity : AppCompatActivity(),
 
     private var buttonMapping: ButtonMapping = ButtonMapping()
     private val latestTouchState = ControllerState()
+    private val combinedTouchState = ControllerState()
     private val mappedOutputState = ControllerState()
     private val dispatchLock = Any()
+
+    @Volatile
+    private var volumeL2Pressed = false
+
+    @Volatile
+    private var volumeR2Pressed = false
 
     @Volatile
     private var gyroX = 0f
@@ -330,6 +341,8 @@ class MainActivity : AppCompatActivity(),
         gyroController.stop()
         gyroX = 0f
         gyroY = 0f
+        volumeL2Pressed = false
+        volumeR2Pressed = false
         controllerView.resetAllInputs()
         hapticEngine.stopRumble()
         videoStreamPlayer.stop()
@@ -359,6 +372,46 @@ class MainActivity : AppCompatActivity(),
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentScreen == AppScreen.CONTROLLER_PLAY &&
+            !controllerView.isEditMode &&
+            hapticEngine.settings.volumeButtonsAsTriggers &&
+            (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            val isR2 = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) {
+                    if (isR2 && !volumeR2Pressed) {
+                        volumeR2Pressed = true
+                        controllerView.setHardwareTriggerState(isLeft = false, pressed = true)
+                        hapticEngine.onAdaptiveTriggerStep(3, isPressing = true)
+                        dispatchCombinedState()
+                    } else if (!isR2 && !volumeL2Pressed) {
+                        volumeL2Pressed = true
+                        controllerView.setHardwareTriggerState(isLeft = true, pressed = true)
+                        hapticEngine.onAdaptiveTriggerStep(3, isPressing = true)
+                        dispatchCombinedState()
+                    }
+                }
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                if (isR2 && volumeR2Pressed) {
+                    volumeR2Pressed = false
+                    controllerView.setHardwareTriggerState(isLeft = false, pressed = false)
+                    hapticEngine.onBumperRelease()
+                    dispatchCombinedState()
+                } else if (!isR2 && volumeL2Pressed) {
+                    volumeL2Pressed = false
+                    controllerView.setHardwareTriggerState(isLeft = true, pressed = false)
+                    hapticEngine.onBumperRelease()
+                    dispatchCombinedState()
+                }
+            }
+            // Swallow all Volume+/Volume- events during gameplay so Android never changes phone volume
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onControllerStateChanged(state: ControllerState) {
         synchronized(latestTouchState) {
             latestTouchState.copyFrom(state)
@@ -371,8 +424,13 @@ class MainActivity : AppCompatActivity(),
         val settings = hapticEngine.settings
         synchronized(dispatchLock) {
             synchronized(latestTouchState) {
-                buttonMapping.applyTo(latestTouchState, mappedOutputState)
+                combinedTouchState.copyFrom(latestTouchState)
             }
+            if (settings.volumeButtonsAsTriggers) {
+                if (volumeL2Pressed) combinedTouchState.l2 = 1f
+                if (volumeR2Pressed) combinedTouchState.r2 = 1f
+            }
+            buttonMapping.applyTo(combinedTouchState, mappedOutputState)
 
             if (settings.gyroEnabled && gyroController.isAvailable) {
                 val gx = gyroX
@@ -803,6 +861,8 @@ class MainActivity : AppCompatActivity(),
             }
         }
         currentScreen = AppScreen.HUB
+        volumeL2Pressed = false
+        volumeR2Pressed = false
         videoStreamPlayer.stop()
         audioStreamPlayer.stop()
         videoSurfaceView.visibility = View.GONE
@@ -1064,7 +1124,10 @@ class MainActivity : AppCompatActivity(),
             gyroSensitivity = prefs.getFloat(KEY_GYRO_SENS, 1.4f),
             gyroInvertY = prefs.getBoolean(KEY_GYRO_INVERT_Y, false),
             overlayOpacity = prefs.getFloat(KEY_OVERLAY_OPACITY, 0.55f),
-            videoStretchFullscreen = prefs.getBoolean(KEY_VIDEO_STRETCH, false)
+            videoStretchFullscreen = prefs.getBoolean(KEY_VIDEO_STRETCH, false),
+            blindTouchHapticsEnabled = prefs.getBoolean(KEY_BLIND_TOUCH_HAPTICS, true),
+            magneticHitboxesEnabled = prefs.getBoolean(KEY_MAGNETIC_HITBOXES, true),
+            volumeButtonsAsTriggers = prefs.getBoolean(KEY_VOLUME_TRIGGERS, true)
         )
         applySettings(loaded)
     }
@@ -1093,6 +1156,9 @@ class MainActivity : AppCompatActivity(),
             .putBoolean(KEY_GYRO_INVERT_Y, s.gyroInvertY)
             .putFloat(KEY_OVERLAY_OPACITY, s.overlayOpacity)
             .putBoolean(KEY_VIDEO_STRETCH, s.videoStretchFullscreen)
+            .putBoolean(KEY_BLIND_TOUCH_HAPTICS, s.blindTouchHapticsEnabled)
+            .putBoolean(KEY_MAGNETIC_HITBOXES, s.magneticHitboxesEnabled)
+            .putBoolean(KEY_VOLUME_TRIGGERS, s.volumeButtonsAsTriggers)
             .apply()
     }
 }

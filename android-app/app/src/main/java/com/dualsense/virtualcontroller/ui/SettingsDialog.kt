@@ -242,7 +242,25 @@ object SettingsDialog {
             }
         }
 
-        // 4. Haptics & Sticks Section
+        // 4. Blind-Touch Haptics, Magnetic Hitboxes & Volume Triggers
+        addSectionTitle("Jogar Sem Olhar (Tato e Botões de Volume)")
+        addSwitch("Botões de Volume como Gatilhos (Vol+ = R2 / Vol- = L2)", working.volumeButtonsAsTriggers) {
+            working = working.copy(volumeButtonsAsTriggers = it)
+        }
+        container.addView(TextView(context).apply {
+            text = "Bloqueia a alteração de volume do celular enquanto estiver jogando."
+            setTextColor(Color.parseColor("#8FA0BC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(2), 0, 0, dp(4))
+        })
+        addSwitch("Aro Tátil + Vibração Diferenciada por Botão", working.blindTouchHapticsEnabled) {
+            working = working.copy(blindTouchHapticsEnabled = it)
+        }
+        addSwitch("Área Magnética Expandida (△ ○ ✕ □, D-Pad e Analógicos)", working.magneticHitboxesEnabled) {
+            working = working.copy(magneticHitboxesEnabled = it)
+        }
+
+        // 5. Haptics & Sticks Section
         addSectionTitle("Vibração e Analógicos")
         addSwitch(context.getString(R.string.setting_tactile_haptics), working.tactileHapticsEnabled) {
             working = working.copy(tactileHapticsEnabled = it)
